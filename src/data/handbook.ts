@@ -234,7 +234,7 @@ export const tracks: Track[] = [
     title: 'ML / DL & Applied Research',
     eyebrow: 'Where the models get built',
     summary:
-      'Tensors, training loops, vision, and pretraining — the fundamentals under applied research.',
+      'Classical models, training loops, vision, and pretraining — the fundamentals under applied research.',
     permalink: '/ml',
     chapters: [
       {
@@ -268,6 +268,14 @@ export const tracks: Track[] = [
         blurb:
           'What actually moves you into the top ranks: validation discipline, ensembling, and avoiding leaderboard traps.',
         pages: 4,
+      },
+      {
+        number: 5,
+        slug: 'classical-machine-learning',
+        title: 'Classical Machine Learning',
+        blurb:
+          'The models before deep learning, and still the right first answer on tabular data — generalization, linear models, trees and boosting, metrics, and feature pipelines.',
+        pages: 7,
       },
     ],
   },
