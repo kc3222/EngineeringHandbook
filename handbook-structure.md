@@ -1,6 +1,6 @@
 # Engineering Handbook — Structure Reference
 
-**Status:** Written out — 172 pages across 31 chapters and seven tracks
+**Status:** Written out — 179 pages across 32 chapters and seven tracks
 **Format:** TBD — will eventually back a website via a database of content files
 **Depth:** Each page = 1–5 min read; diagrams and code snippets encouraged
 **Audience:** General public / general reference (no personal case studies)
@@ -110,6 +110,10 @@ What actually moves you into the top ranks: validation discipline, ensembling, a
 The models before deep learning, and still the right first answer on tabular data — generalization, linear models, trees and boosting, metrics, and feature pipelines.
 *7 pages*
 
+**06 · ML in Production**
+What happens after the notebook — model artifacts, serving, feature pipelines, rollouts and A/B tests, drift monitoring, and retraining without feedback loops.
+*7 pages*
+
 ---
 
 ## Track VI — Cloud, DevOps & Observability
@@ -172,6 +176,6 @@ live at the end of the chapter's last examples page where the chapter has them.
 - [ ] Decide on content file format/schema for the future database (markdown? structured JSON? MDX?)
 - [ ] Decide whether a synthesis/system-design track gets added back later with generic (non-personal) examples
 - [ ] Design exercise/quiz format once ready to add
-- [ ] Confirm final page counts once drafting begins (the outline's original ~99-page estimate; drafting landed at 160 across seven tracks, 165 with IV·05, now 172 with V·05)
+- [ ] Confirm final page counts once drafting begins (the outline's original ~99-page estimate; drafting landed at 160 across seven tracks, 165 with IV·05, 172 with V·05, now 179 with V·06)
 - [ ] Track VII decisions still open: whether sorting algorithms get a page (leaning no), whether concurrency-adjacent structures belong here or in Track VI, and whether other companies get chapters parallel to VII·07 (which would argue for making it its own track)
 - [ ] Track VII chapter 07 (Interview Patterns: Amazon) is company-specific and dated "reported as of August 2026" on its intro page. Set a review cadence, or fold it into a generic pattern-recognition chapter once the reports go stale

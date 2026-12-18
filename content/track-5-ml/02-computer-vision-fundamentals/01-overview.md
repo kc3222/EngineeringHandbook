@@ -49,7 +49,8 @@ here are what you apply to those models. **Competitive ML** shares the evaluatio
 discipline, from a different angle.
 
 Deployment concerns — packaging a model, serving it, watching it drift — live in
-**Cloud, DevOps & Observability** and in the FastAPI chapter of the backend track.
+**ML in Production** (Chapter 6), with the infrastructure underneath in **Cloud, DevOps &
+Observability** and the FastAPI chapter of the backend track.
 
 ## References
 

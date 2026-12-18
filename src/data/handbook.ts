@@ -277,6 +277,14 @@ export const tracks: Track[] = [
           'The models before deep learning, and still the right first answer on tabular data — generalization, linear models, trees and boosting, metrics, and feature pipelines.',
         pages: 7,
       },
+      {
+        number: 6,
+        slug: 'ml-in-production',
+        title: 'ML in Production',
+        blurb:
+          'What happens after the notebook — model artifacts, serving, feature pipelines, rollouts and A/B tests, drift monitoring, and retraining without feedback loops.',
+        pages: 7,
+      },
     ],
   },
   {
