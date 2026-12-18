@@ -1,0 +1,14 @@
+{
+  "label": "ML in Production",
+  "position": 6,
+  "collapsible": true,
+  "collapsed": true,
+  "link": {
+    "type": "doc",
+    "id": "overview"
+  },
+  "customProps": {
+    "chapter": 6,
+    "pages": 7
+  }
+}

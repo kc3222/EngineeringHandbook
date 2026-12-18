@@ -25,9 +25,9 @@ rail.
 from `handbook-structure.md`: **Track 1 (Frontend Engineering) — 20 pages**,
 **Track 2 (Backend Engineering) — 21 pages**, **Track 3 (Data & Storage) —
 12 pages**, **Track 4 (AI Engineering) — 33 pages**, **Track 5 (ML / DL &
-Applied Research) — 28 pages**, **Track 6 (Cloud, DevOps & Observability) —
-13 pages**, and **Track 7 (Data Structures & Algorithms) — 45 pages**. 172 pages
-across 31 chapters, matching `totalPages()`.
+Applied Research) — 35 pages**, **Track 6 (Cloud, DevOps & Observability) —
+13 pages**, and **Track 7 (Data Structures & Algorithms) — 45 pages**. 179 pages
+across 32 chapters, matching `totalPages()`.
 
 No placeholder overviews remain. Outstanding content work is revision and
 citation upkeep rather than first drafts; the outstanding *code* work is
@@ -458,8 +458,8 @@ values on sections.
   nav item stays active while reading that track's pages under `/read/…`.
 - Aggregate figures on the about page come from `totalChapters()` /
   `totalPages()` in `src/data/handbook.ts`, and the track count from
-  `tracks.length`. Don't hardcode any of them — they're currently 31 chapters
-  and 172 pages, which disagrees with the "~99 pages" estimate still recorded in
+  `tracks.length`. Don't hardcode any of them — they're currently 32 chapters
+  and 179 pages, which disagrees with the "~99 pages" estimate still recorded in
   `handbook-structure.md`.
 - The search palette still indexes the outline only — track and chapter names,
   no page text. Chapter hits open that chapter's overview page. Pointing it at
