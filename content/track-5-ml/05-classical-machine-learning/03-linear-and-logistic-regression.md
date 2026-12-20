@@ -1,6 +1,6 @@
 ---
 title: "Linear & Logistic Regression"
-description: "Least squares, log-loss and the gradient that drives both — plus what a coefficient does and doesn't tell you."
+description: "The two simplest useful models: one draws a line to predict a number, the other bends that line to predict a probability."
 track: 5
 chapter: 5
 page: 3
@@ -8,122 +8,135 @@ readMinutes: 5
 ---
 
 :::info[Prerequisites]
-**Generalization & Regularization** — ridge and lasso penalties.
+**Generalization & Regularization** — what a weight is, and the L2 penalty.
 :::
 
-## Linear regression
+## Linear regression: predicting a number
 
-The model is a weighted sum, `ŷ = Xw + b`, fitted by minimising mean squared error. The loss
-is a convex quadratic in `w`, so there is one minimum and it has a closed form, the
-**normal equations**:
+A linear model multiplies each feature by a weight and adds everything up:
 
 ```text
-w = (XᵀX)⁻¹ Xᵀy
+price = 3 × size + 20 × bedrooms + 50        (in thousands)
 ```
 
-Nobody computes that inverse in practice. Libraries solve the least-squares problem with a
-QR or SVD decomposition, which stays numerically stable when `XᵀX` is close to singular,
-as it is whenever two features are nearly collinear. Adding an L2 penalty replaces `XᵀX` with
-`XᵀX + αI`, which is always invertible. That is one way to see why ridge stabilises a model
-with correlated features. For very large or streaming data, the same loss is minimised by
-stochastic gradient descent instead.
+A 60 m² flat with 2 bedrooms is predicted at 3 × 60 + 20 × 2 + 50 = 270 thousand. The
+numbers 3 and 20 are the **weights**. The 50 is the **intercept**, or bias: the starting
+point before any feature is counted.
 
-Squared error has one property to remember: it is the loss whose optimum is the
-**conditional mean**. That makes it sensitive to outliers, because one point 10 units away
-costs as much as a hundred points 1 unit away. Absolute error (optimum: the median) or the
-Huber loss (squared near zero, linear in the tails) are the usual alternatives when the
-target has heavy tails.
+Training means finding the weights that make predictions closest to the real prices.
+"Closest" is measured by **mean squared error**: take each mistake, square it, and average.
 
-## Logistic regression
+| Real price | Predicted | Mistake | Squared |
+| --- | --- | --- | --- |
+| 270 | 260 | 10 | 100 |
+| 300 | 310 | −10 | 100 |
+| 400 | 370 | 30 | 900 |
 
-For binary classification the same linear score `z = Xw + b` is passed through the sigmoid,
-`p = 1 / (1 + e⁻ᶻ)`, to give a probability. The model is fitted by minimising **log-loss**
-(binary cross-entropy), the negative log-likelihood of the labels:
+Squaring stops positive and negative mistakes cancelling out. It also makes big mistakes
+count much more: the 30 costs nine times as much as a 10. So one very unusual flat can drag
+the whole line toward itself. If your data has such outliers, use **absolute error**, which
+doesn't square.
 
-```text
-L(w) = -(1/n) Σ [ yᵢ log pᵢ + (1 - yᵢ) log(1 - pᵢ) ]
-```
+For linear regression, the best weights can be calculated directly with a formula. Most
+other models need to search for them.
 
-Log-loss is convex in `w`, so gradient-based solvers find the global optimum, but there is no
-closed form. Its gradient has the same shape as linear regression's, prediction minus target
-times the input:
+## Gradient descent: finding the weights by searching
 
-```text
-∇L(w) = (1/n) Xᵀ(p - y)
-```
+Imagine standing on a hillside in fog, trying to reach the bottom. You feel which way the
+ground slopes, take a step downhill, and repeat.
 
-That is short enough to implement directly, and doing so is a common interview exercise:
+Here, your position is the current set of weights, and the height is the loss. The
+**gradient** says which direction is uphill, so you step the opposite way. The size of each
+step is the **learning rate**. Too small and it takes forever; too large and you leap over
+the valley.
+
+For the two models on this page the valley has a single bottom, so you can't get stuck in
+the wrong place. Neural networks are trained by the same idea on a much bumpier landscape.
+
+## Logistic regression: predicting yes or no
+
+Despite the name, logistic regression is for **classification**. Say we want the chance that
+a customer cancels. A weighted sum could come out as 7 or −3, which makes no sense as a
+probability. So we add one step: squash the sum into the range 0 to 1 with the **sigmoid**
+function.
+
+| Weighted sum | −4 | −2 | 0 | 2 | 4 |
+| --- | --- | --- | --- | --- | --- |
+| Probability after the sigmoid | 0.02 | 0.12 | 0.50 | 0.88 | 0.98 |
+
+Very negative sums become "almost certainly not", very positive sums become "almost
+certainly yes", and zero means "could go either way".
+
+### Its loss: log-loss
+
+**Log-loss** punishes confident mistakes. Suppose the customer really did cancel:
+
+| The model said | Loss |
+| --- | --- |
+| 90% likely to cancel | 0.11 |
+| 50% | 0.69 |
+| 10% | 2.30 |
+| 1% | 4.61 |
+
+Being unsure costs a little. Being sure and wrong costs a lot. That pushes the model to
+give honest probabilities.
+
+### The code
+
+Training is gradient descent. The slope turns out to be simple: the mistake
+(`predicted − actual`) multiplied by the feature, averaged over all rows.
 
 ```python
 import numpy as np
 
-def fit_logistic(X, y, lr=0.1, epochs=5000, l2=0.0):
-    n, d = X.shape
-    w, b = np.zeros(d), 0.0
-    for _ in range(epochs):
-        p = 1.0 / (1.0 + np.exp(-(X @ w + b)))
-        grad_w = X.T @ (p - y) / n + l2 * w
-        grad_b = np.mean(p - y)
-        w -= lr * grad_w
-        b -= lr * grad_b
-    return w, b
+def sigmoid(z):
+    return 1 / (1 + np.exp(-z))
+
+def fit_logistic(X, y, learning_rate=0.1, steps=5000):
+    n_rows, n_features = X.shape
+    weights = np.zeros(n_features)
+    intercept = 0.0
+    for _ in range(steps):
+        predicted = sigmoid(X @ weights + intercept)
+        mistake = predicted - y                   # y is 0 or 1
+        weights -= learning_rate * (X.T @ mistake) / n_rows
+        intercept -= learning_rate * mistake.mean()
+    return weights, intercept
 ```
 
-The bias is left out of the penalty by convention. Shrinking the intercept would pull every
-prediction toward 50% regardless of the base rate.
+Here `X @ weights` computes the weighted sum for every row at once. In real work, use
+scikit-learn's `LogisticRegression`. It trains faster and applies an L2 penalty by default.
+The strength of that penalty is `alpha`; versions before 1.10 used `C`, which is 1 divided by
+`alpha`, so you will see `C` in older code.
 
-Two failure modes come up often. On **perfectly separable** data the unpenalised optimum is
-at infinity: the weights grow without bound to push every `p` toward exactly 0 or 1. This
-is one reason libraries regularise by default. scikit-learn's `LogisticRegression` applies an
-L2 penalty of strength `alpha=1.0`. Before version 1.10 that was set through `C`, the
-*inverse* strength, which older code and tutorials still use. And computing
-`log(sigmoid(z))` naively overflows for large `|z|`. Production code uses a fused, stable
-log-loss (as `BCEWithLogitsLoss` does in PyTorch) rather than composing the two.
+## Reading the weights
 
-For more than two classes, **softmax regression** (multinomial logistic regression) replaces
-the sigmoid with a softmax over one score per class and minimises cross-entropy. It is
-exactly the final layer of most neural classifiers.
+A big advantage of these models is that you can look inside them.
 
-## Reading coefficients
+- **Linear regression** is direct. A weight of 20 on bedrooms means one more bedroom adds 20 thousand to the prediction, if everything else stays the same.
+- **Logistic regression** works in **odds**, meaning the chance of yes divided by the chance of no. A weight of 0.7 means each extra unit multiplies the odds by about 2, because e^0.7 ≈ 2. Starting at 50% (odds of 1), doubling gives odds of 2, which is 67%. Starting at 90% (odds of 9), doubling gives 18, which is only 95%.
 
-A linear model's appeal is that each weight means something, but only under conditions:
+Three warnings:
 
-- **Linear regression:** `wⱼ` is the change in the prediction per unit increase in feature `j`, *holding every other feature fixed*.
-- **Logistic regression:** `wⱼ` is the change in **log-odds** per unit of feature `j`, so `exp(wⱼ)` is a multiplicative change in the odds. It is not a change in probability; that depends on where on the sigmoid you start.
-- **Magnitudes are only comparable after standardisation.** A large weight on a feature measured in small units says nothing about importance.
-- **Correlated features make individual weights unstable.** Two near-duplicate features can split their combined effect in any proportion, flip signs across resamples, and still give identical predictions. Ridge stabilises them; lasso picks one fairly arbitrarily.
-- **Coefficients are associations, not causal effects.** "Holding other features fixed" is a statement about the model, not an intervention you could make in the world.
+- **Compare weights only after rescaling the features.** Otherwise a weight is large or small just because of its units.
+- **Overlapping features confuse the weights.** If you include both size in m² and size in square feet, the model can split the credit between them in any way. Predictions stay fine, but the individual weights become meaningless.
+- **A weight is not a cause.** Customers who call support may cancel more often, but blocking their calls won't keep them.
 
-## Getting non-linearity from a linear model
+## When to use them
 
-"Linear" means linear in the *weights*, not the inputs. Polynomial terms, interactions,
-splines, log transforms and one-hot encoded buckets all let a linear model fit curved
-relationships while keeping a convex loss and readable weights. The cost is that you choose
-the shape by hand, which is the work tree models do for themselves.
-
-## When to reach for them
-
-| Strengths | Weaknesses |
-| --- | --- |
-| Fast to train and serve, tiny to store | Can't find interactions or thresholds you didn't engineer |
-| Well-calibrated probabilities out of the box (logistic) | Sensitive to feature scale and outliers |
-| Interpretable weights; easy to audit and explain | Correlated features make weights unstable |
-| Strong on high-dimensional sparse data (text, one-hot) | Usually beaten by boosted trees on dense tabular data |
-
-A regularised logistic regression is the right first baseline for almost any classification
-problem. It takes minutes, it tells you how much signal is linear, and every later model has
-to beat it by enough to justify its extra cost.
+Start here. They train in seconds, are easy to explain, and give you a score that fancier
+models must beat. Their weakness is that they only add effects up. They can't discover on
+their own that support calls matter *only for new customers*. You would have to create that
+combined feature by hand, whereas the trees on the next page find it themselves.
 
 ## What to take away
 
-- Linear regression minimises squared error and has a closed form; solve it with QR or SVD, never an explicit inverse.
-- Logistic regression minimises log-loss, which is convex with gradient `Xᵀ(p − y) / n`.
-- Separable data sends unregularised weights to infinity; libraries default to an L2 penalty for that reason.
-- Logistic weights are changes in log-odds. Compare magnitudes only after standardising, and distrust them under collinearity.
-- A regularised logistic regression is the baseline every other classifier has to beat.
+- Linear regression is a weighted sum that predicts a number; it minimises squared error.
+- Logistic regression is a weighted sum squashed into a probability; it minimises log-loss.
+- Gradient descent repeatedly steps downhill on the loss.
+- Weights are readable, with care: rescale first, watch for overlapping features, and don't assume cause.
+- Use them as the baseline that other models have to beat.
 
 ## References
 
-- Hastie, Tibshirani & Friedman, [*The Elements of Statistical Learning*](https://hastie.su.domains/ElemStatLearn/), 2nd ed. — §3.2 (least squares), §4.4 (logistic regression)
-- [scikit-learn — linear models](https://scikit-learn.org/stable/modules/linear_model.html), including solver choice and the `alpha` / deprecated `C` parameters of `LogisticRegression`
-- [PyTorch — `BCEWithLogitsLoss`](https://docs.pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html) — why sigmoid and log-loss are fused
+- [scikit-learn — linear models](https://scikit-learn.org/stable/modules/linear_model.html) — both models, their penalties and their settings

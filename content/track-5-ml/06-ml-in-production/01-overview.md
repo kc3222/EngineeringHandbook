@@ -8,51 +8,60 @@ readMinutes: 3
 ---
 
 :::info[Prerequisites]
-**Classical Machine Learning** (Chapter 5), especially **Features & Pipelines** and
-**Metrics & Imbalanced Data**. **Containers & Deployment** and **Monitoring & Incident
-Response** in Track 6 cover the infrastructure this chapter sits on.
+**Classical Machine Learning** (Chapter 5), mainly training versus validation data and
+precision and recall.
 :::
 
-## Why this chapter exists
+## What this chapter is about
 
-A model that scores well offline is the start of the work, not the end. In production it has
-to be rebuilt reproducibly, served within a latency budget, fed the same features it was
-trained on, proven better than the model it replaces on real traffic, and watched while the
-world it was trained on drifts away. Each of those is a place where a good model quietly
-becomes a bad system.
+You have trained a model that spots fraudulent payments, and it does well on your laptop.
+Now an online shop wants to use it on every payment. That is **production**: real users,
+real money, all day, every day.
 
-ML systems also fail differently from ordinary software. A broken service usually throws
-errors. A broken model usually keeps returning well-formed predictions that are simply
-wrong, and nothing alerts. Most of this chapter is about making that kind of failure
-visible:
+The whole chapter follows this one fraud model. Getting it live raises questions that never
+came up in the notebook:
 
-- **Reproducibility.** You can rebuild exactly the model that is serving, and say what data trained it.
-- **Consistency.** The features at serving time match the features at training time.
-- **Evidence.** A new model ships because a controlled experiment says it is better, not because an offline metric moved.
-- **Observability.** You find out about drift and silent degradation from a dashboard, not from a customer.
-
-## What's in here
-
-| Page | What it covers |
+| Question | Page |
 | --- | --- |
-| Model Artifacts & Reproducibility | Versioning data, code and models; registries; safe serialisation |
-| Serving Patterns | Batch, online and streaming inference; latency budgets; where the model runs |
-| Feature Pipelines & Stores | Online and offline stores, point-in-time joins, freshness |
-| Rollouts & A/B Tests | Shadow and canary deployment, experiment design, sample size, peeking |
-| Monitoring & Drift | What to monitor when labels arrive late; data drift vs concept drift |
-| Retraining & Feedback Loops | When to retrain, how to promote safely, and models that shape their own data |
+| Which exact model is running, and could we rebuild it? | Model Artifacts & Reproducibility |
+| How does a payment get its score, and how quickly? | Serving Patterns |
+| Where do the model's inputs come from at that moment? | Feature Pipelines & Stores |
+| Is the new model really better than the old one? | Rollouts & A/B Tests |
+| Is it still working, months later? | Monitoring & Drift |
+| How do we update it without making things worse? | Retraining & Feedback Loops |
+
+## The main idea: models fail quietly
+
+When ordinary software breaks, you usually find out. A page crashes or an error appears in
+the logs.
+
+When a model breaks, it keeps answering. Suppose another team changes the payment amount from
+euros to cents. Every payment now looks 100 times larger. The model still returns a neat
+number between 0 and 1 for each one. No error appears and no alarm rings; the answers are
+just wrong.
+
+Nearly everything in this chapter is a way to prevent that kind of silent failure, or to
+notice it quickly.
+
+## It's a loop, not a finish line
+
+1. **Train** a model and save it, with a record of how it was made.
+2. **Serve** it, so that other software can ask it for predictions.
+3. **Compare** it with the old one on a small share of real traffic.
+4. **Watch** it, because the world changes and the model doesn't.
+5. **Retrain** it on newer data, and go back to the start.
+
+Most of the work, and most of the code, is in the steps around the model rather than in the
+model itself.
 
 ## Where this connects
 
-**Validation Discipline** (Chapter 4) is the offline half of the evidence this chapter asks
-for; **Rollouts & A/B Tests** is the online half. **Features & Pipelines** (Chapter 5)
-introduces training–serving skew, which **Feature Pipelines & Stores** treats as an
-infrastructure problem. Track 6's **SLOs & Alerting** applies unchanged to a model
-endpoint's latency and error rate; this chapter adds the signals specific to models.
+**Features & Pipelines** (Chapter 5) introduces several problems that this chapter solves at
+a larger scale. Track 6 covers the general tools underneath: **Containers & Deployment** and
+**Monitoring & Incident Response**.
 
 ## References
 
-- Sculley et al., [*Hidden Technical Debt in Machine Learning Systems*](https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html) (NeurIPS 2015) — the standard account of why ML systems rot
-- Breck et al., [*The ML Test Score: A Rubric for ML Production Readiness and Technical Debt Reduction*](https://research.google/pubs/the-ml-test-score-a-rubric-for-ml-production-readiness-and-technical-debt-reduction/) (IEEE Big Data 2017) — a checklist covering most of this chapter
-- Google, [*Rules of Machine Learning*](https://developers.google.com/machine-learning/guides/rules-of-ml) — practical rules from launching ML products
-- Huyen, *Designing Machine Learning Systems* (O'Reilly, 2022) — book-length treatment of the same ground
+- Google, [*Rules of Machine Learning*](https://developers.google.com/machine-learning/guides/rules-of-ml) — short, practical, and the best place to go next
+- Huyen, *Designing Machine Learning Systems* (O'Reilly, 2022) — a full book on the topics in this chapter
+- Sculley et al., [*Hidden Technical Debt in Machine Learning Systems*](https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html) (2015) — the well-known paper on why the model is the small part

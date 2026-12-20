@@ -1,6 +1,6 @@
 ---
 title: "Monitoring & Drift"
-description: "Models fail silently, and labels arrive late — what to watch at each layer, how to measure drift, and which kinds of drift actually matter."
+description: "The world changes but the model doesn't. How to notice, even before you know which predictions were right."
 track: 5
 chapter: 6
 page: 6
@@ -8,101 +8,115 @@ readMinutes: 5
 ---
 
 :::info[Prerequisites]
-**Feature Pipelines & Stores** — freshness. Track 6's **SLOs & Alerting** — the alerting
-discipline this page applies to models.
+**Metrics & Imbalanced Data** (Chapter 5) — precision and recall. This chapter's overview —
+why models fail quietly.
 :::
 
-## Why ordinary monitoring isn't enough
+## Why a good model gets worse
 
-A model endpoint can be healthy by every service metric, with low latency, no errors and
-steady throughput, and still be wrong for most of its traffic. The model keeps returning
-well-formed numbers. Detecting that means monitoring the *data* and the *predictions*, not
-just the service.
+A trained model is like a map: accurate on the day it was drawn. Then roads get built, and the
+map stays the same.
 
-The difficulty is that the definitive signal, whether the predictions were right, usually
-arrives late. A fraud label comes after a chargeback weeks later; a churn label after the
-subscription lapses. Monitoring is therefore layered, from signals available immediately to
-signals that are definitive but slow.
+Our fraud model learned from last year's payments. Since then the shop opened in a new
+country, and fraudsters found new tricks. The model hasn't changed, but the world has. That
+change is called **drift**.
 
-## What to watch, from fastest to slowest
+## The awkward part: answers come late
 
-| Layer | Examples | Available | Catches |
-| --- | --- | --- | --- |
-| **Service health** | Latency p99, error rate, fallback rate, throughput | Immediately | Outages, timeouts, the model silently replaced by its fallback |
-| **Data quality** | Null rate, out-of-range values, unseen categories, schema changes, feature freshness | Immediately | Broken upstream pipelines, which are the most common cause of bad predictions |
-| **Input drift** | Distribution of each feature against a training-time reference | Hours | Population changes, new traffic sources, upstream semantics changing |
-| **Prediction drift** | Distribution of scores; share predicted positive | Hours | Almost anything above, in one signal |
-| **Model quality** | Accuracy, AUC, calibration, business KPI, on labelled outcomes | Days to weeks | Whether it actually still works |
+The obvious plan is to check how often the model is right. But you often don't know yet. A
+stolen card may be reported only weeks later. If you wait for that, you lose weeks of money.
 
-The fast layers are proxies. A drifted feature doesn't prove the model got worse, but it is
-a reason to look, and on most systems it is the earliest warning available. Per-segment views
-(by country, platform, customer tier) matter at every layer, because a total can hide a
-segment that broke.
+So you watch several things, from quick hints to slow proof:
 
-## Measuring distribution drift
+| Watch | Example warning sign | How soon you know |
+| --- | --- | --- |
+| **The service** | Slow or failing requests; the fallback used often | Immediately |
+| **The incoming data** | Half the "country" values are suddenly blank | Immediately |
+| **The inputs' usual pattern** | Typical payment rises from 40 to 90 | Hours |
+| **The model's scores** | It usually flags 2% of payments, and today it's 9% | Hours |
+| **Real results** | Recall falls from 80% to 60% | Weeks |
 
-Drift metrics compare a **reference** distribution, usually the training data or a stable
-recent window, to a **current** window. For a numeric feature or a score, the
-**Population Stability Index** is a common industry choice: bin the reference into quantiles,
-then compare the share of each window falling in each bin.
+Only the last row *proves* that the model is worse. The others are hints that tell you where to
+look.
+
+If you can do only a little, start with the second and fourth rows. Broken incoming data is a
+very common cause of trouble, and the model's own scores react to most problems.
+
+Also look at groups separately: by country, by type of phone. The overall number can look fine
+while one small group is going badly wrong.
+
+## Three kinds of drift
+
+| Kind | What changed | Example |
+| --- | --- | --- |
+| **Data drift** | The inputs | Many customers from a new country |
+| **Label drift** | How common the answer is | Twice as much fraud in December |
+| **Concept drift** | What the inputs *mean* | Small payments used to be safe; now thieves test stolen cards with them |
+
+Concept drift is the dangerous one. The payments can look exactly as they did before. It's the
+right *answer* that changed, so watching the inputs won't reveal it. You need real results.
+
+That's why it's worth getting some answers early. For example, have people check 100 random
+payments each day.
+
+## Putting a number on drift
+
+To compare "then" and "now", sort values into ranges and compare the share in each. Here are
+payment amounts, with ranges chosen so that each held a quarter of the training data:
+
+| Amount | In training | This week |
+| --- | --- | --- |
+| Under 20 | 25% | 10% |
+| 20 to 50 | 25% | 20% |
+| 50 to 100 | 25% | 30% |
+| Over 100 | 25% | 40% |
+
+Payments have clearly grown. The **Population Stability Index** (PSI) turns such a table into
+one number: zero if the columns match, and larger the more they differ.
 
 ```python
 import numpy as np
 
-def psi(reference, current, bins=10, eps=1e-6):
-    edges = np.quantile(reference, np.linspace(0, 1, bins + 1))
-    edges[0], edges[-1] = -np.inf, np.inf
-    ref = np.histogram(reference, edges)[0] / len(reference)
-    cur = np.histogram(current, edges)[0] / len(current)
-    ref, cur = np.clip(ref, eps, None), np.clip(cur, eps, None)
-    return float(np.sum((cur - ref) * np.log(cur / ref)))
+def psi(before, now):
+    before, now = np.array(before), np.array(now)
+    return ((now - before) * np.log(now / before)).sum()
 
-rng = np.random.default_rng(0)
-ref = rng.normal(0, 1, 50_000)
-print(round(psi(ref, rng.normal(0, 1, 50_000)), 3))    # 0.0: same distribution
-print(round(psi(ref, rng.normal(0.5, 1, 50_000)), 3))  # 0.235: mean shifted 0.5 sd
+print(round(psi([0.25, 0.25, 0.25, 0.25],
+                [0.10, 0.20, 0.30, 0.40]), 2))   # 0.23
 ```
 
-The usual rules of thumb are below 0.1 stable, 0.1–0.25 worth investigating, and above 0.25
-a significant shift. They are conventions, not statistics, so calibrate them on your own
-history. Alternatives include the Kolmogorov–Smirnov test and Jensen–Shannon or Wasserstein
-distance. Be careful with significance tests at production volumes: with a million rows, a
-KS test flags differences far too small to matter. Effect-size measures like PSI, with
-thresholds tuned on past incidents, make better alerts.
+(If a range is empty, swap its 0 for a tiny number first, because you can't divide by zero.)
 
-## Kinds of drift
+| PSI | Common reading |
+| --- | --- |
+| Below 0.1 | Little change |
+| 0.1 to 0.25 | Some change; take a look |
+| Above 0.25 | Big change; investigate |
 
-| Kind | What changed | Example | Visible without labels? |
-| --- | --- | --- | --- |
-| **Covariate (data) drift** | `P(x)`: the inputs | A new market launches; mobile share doubles | Yes |
-| **Label (prior) drift** | `P(y)`: the base rate | Fraud rate spikes during a holiday | Partly, through prediction drift |
-| **Concept drift** | `P(y given x)`: the relationship itself | Fraudsters adapt; a pandemic changes buying behaviour | **No**, only through labelled outcomes |
+These limits are habits, not laws. Compare with how much your own data normally moves from week
+to week.
 
-Covariate drift is the easiest to detect and often the least harmful: if the relationship
-holds, a model may extrapolate fine into the new region. Concept drift is the dangerous
-kind, because the inputs can look identical while the right answer has changed. Only
-quality metrics on fresh labels catch it. That is why it is worth investing in getting
-*some* labels quickly: a small sample sent for manual review, or early proxy outcomes.
+You may also meet statistical tests for this job, such as the **Kolmogorov–Smirnov test**. With
+millions of rows, they report even tiny, harmless changes as "significant". For alerts, *how
+big* the change is matters more than whether one exists.
 
-## Alerting on models
+## What should wake someone up?
 
-Apply Track 6's discipline: alert on what needs a human, not on every moving number.
-Data-quality breaks and freshness failures page someone, because they are usually outages
-upstream. Drift on a single feature rarely does; it goes to a dashboard and a daily review.
-Quality regressions on labelled data are the strongest signal and should trigger a rollback
-or retraining decision. Every alert should name the model version and the segment.
+If every small change sends an alert, people stop reading them.
+
+- **Act now:** incoming data is broken, features have stopped updating, or the service is failing.
+- **Look this week:** an input has drifted.
+- **Decide what to do:** real results have got worse. Go back to an older model, or retrain.
 
 ## What to take away
 
-- Service health says nothing about prediction quality; monitor data and predictions too.
-- Layer the signals: service health and data quality now, drift in hours, quality when labels arrive.
-- Use effect-size drift measures like PSI with thresholds tuned on your own history; raw significance tests flag everything at scale.
-- Covariate drift is visible without labels; concept drift is not. Invest in getting some labels fast.
-- Page on broken data and freshness; review drift; act on labelled quality regressions.
+- The world changes and the model doesn't. That's drift.
+- Real results are the proof, but they come late, so also watch the data and the scores.
+- Data drift shows up in the inputs. Concept drift doesn't, so you need real answers to see it.
+- PSI measures how far a pattern has moved.
+- Send urgent alerts only for things someone must fix now.
 
 ## References
 
-- Gama et al., [*A Survey on Concept Drift Adaptation*](https://doi.org/10.1145/2523813) (ACM Computing Surveys, 2014)
-- Rabanser, Günnemann & Lipton, [*Failing Loudly: An Empirical Study of Methods for Detecting Dataset Shift*](https://arxiv.org/abs/1810.11953) (NeurIPS 2019)
-- Breck et al., [*The ML Test Score*](https://research.google/pubs/the-ml-test-score-a-rubric-for-ml-production-readiness-and-technical-debt-reduction/) (2017) — the monitoring section of the rubric
-- Shankar et al., [*Operationalizing Machine Learning: An Interview Study*](https://arxiv.org/abs/2209.09125) (2022) — how practitioners actually monitor and respond
+- Gama et al., [*A Survey on Concept Drift Adaptation*](https://doi.org/10.1145/2523813) (2014)
+- Breck et al., [*The ML Test Score*](https://research.google/pubs/the-ml-test-score-a-rubric-for-ml-production-readiness-and-technical-debt-reduction/) (2017) — a checklist that includes monitoring

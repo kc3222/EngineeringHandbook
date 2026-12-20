@@ -1,48 +1,72 @@
 ---
 title: "Features & Pipelines"
-description: "Scaling, encoding, missing values and leakage-safe pipelines — and why training and serving must share one preprocessing path."
+description: "Getting messy columns ready for a model, and the one mistake that makes a model look better than it is."
 track: 5
 chapter: 5
 page: 7
-readMinutes: 4
+readMinutes: 5
 ---
 
 :::info[Prerequisites]
-**Validation Discipline** (Chapter 4) — the leakage catalogue. **Trees & Ensembles** — which
-models care about scale.
+**Generalization & Regularization** — training and validation sets.
 :::
 
-## Which models need what
+## Models want clean numbers
 
-Preprocessing isn't one recipe; it depends on what the model is sensitive to.
+Real tables have text, blanks, and columns on wildly different scales. Most models want
+neat numbers. Turning one into the other is called **preprocessing**, and there are three
+common jobs.
 
-| Step | Linear / logistic, SVM, kNN, k-means, PCA | Tree ensembles |
+### 1. Put numbers on the same scale
+
+Age runs from 18 to 80, and income to 100,000 or more. **Standardising** subtracts a
+column's average and divides by its typical spread (the standard deviation), so every column
+ends up centred on 0 with a similar range.
+
+- **Needed for** models that use distances or penalise weights: linear models with a penalty, kNN, SVM, k-means, PCA.
+- **Not needed for** trees. They only ask whether a value is above or below a cut-off.
+
+### 2. Turn categories into numbers
+
+A model can't multiply "France" by a weight.
+
+| Method | What it does | Use it when |
 | --- | --- | --- |
-| Scale numeric features | **Required** (distances, gradients and penalties depend on it) | Unnecessary; splits use order only |
-| Encode categoricals | One-hot (or target encoding at high cardinality) | Native support in LightGBM, CatBoost and `HistGradientBoosting`; otherwise ordinal or target encoding |
-| Missing values | Impute, usually with a missing-indicator column | Native in most modern implementations |
-| Skewed numeric features | Log or power transform often helps | Usually unnecessary |
+| **One-hot** | One yes/no column per country | There are few categories. The safe default |
+| **Ordinal** | France = 1, Germany = 2, Spain = 3 | The model is a tree. A linear model would think Spain is three times France |
+| **Target encoding** | Replace each country with its average label, such as its fraud rate | There are hundreds of categories or more |
 
-## Encoding categories
+Target encoding is risky, because it uses the answers to build an input. If a city appears
+once in your data, its "average" *is* that customer's answer. Tools such as scikit-learn's
+`TargetEncoder` avoid this by computing each row's value from *other* rows.
 
-- **One-hot** is safe and interpretable but adds one column per level. Use `handle_unknown="ignore"` so a category first seen in production becomes all-zeros rather than an exception.
-- **Ordinal encoding** (an integer per level) is fine for trees, which can split integers into arbitrary groups over several splits. It is wrong for linear models, which would read the integers as a quantity.
-- **Target encoding** replaces each level with the mean target for that level. It is powerful at high cardinality (postcodes, merchant IDs) and is a direct leak if computed on the same rows the model trains on. It must be computed out-of-fold and smoothed toward the global mean for rare levels. scikit-learn's `TargetEncoder` does the cross-fitting internally during `fit_transform`.
+### 3. Deal with missing values
 
-## Missing values carry information
+The simple fix is to fill blanks with the column's median. But a blank is often a clue: a
+customer who left "income" empty may differ from one who filled it in. So also add a yes/no
+column saying "this was missing". Many boosting libraries accept blanks as they are.
 
-Whether a value is missing is often predictive in its own right: an empty "previous loan"
-field, a sensor that drops out under load. Imputing the median and discarding that fact
-throws signal away. Add an indicator column (`SimpleImputer(add_indicator=True)`) or use a
-model that routes missing values down a learned branch.
+## The big mistake: leakage
 
-## Fit inside the fold: pipelines
+**Leakage** means the model got information in training that it won't have in real life.
+Scores look wonderful until launch.
 
-Every step that *learns* from data, such as a scaler's mean, an imputer's median, PCA's
-components or a target encoder's means, is part of the model. Fitting it on the full dataset
-before splitting leaks validation information into training, quietly and in the optimistic
-direction. A `Pipeline` makes that impossible by construction: cross-validation refits the
-whole chain on each training fold.
+The quiet version happens in preprocessing:
+
+1. You standardise the whole table, using the average of *all* rows.
+2. Then you split it into training and validation sets.
+
+The validation rows helped to compute that average, so the "unseen" data has already
+influenced training. With scaling the damage is usually small. With target encoding it can be
+huge.
+
+**The rule: split first. Learn every number, including averages, medians and encodings, from
+the training part only.** Then apply those same numbers to the validation part.
+
+## Pipelines follow the rule for you
+
+A **pipeline** chains the preprocessing and the model into one object. When you call `fit`,
+every step learns only from the data you passed in. Forgetting becomes impossible.
 
 ```python
 import numpy as np
@@ -54,67 +78,63 @@ from sklearn.model_selection import cross_val_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+# Made-up customers; newer ones cancel more often
 rng = np.random.default_rng(0)
 n = 1000
-df = pd.DataFrame({
-    "amount":  rng.lognormal(3, 1, n),
-    "age":     rng.integers(18, 80, n).astype(float),
-    "country": rng.choice(["FR", "DE", "US", "BR"], n),
-})
-df.loc[rng.random(n) < 0.1, "age"] = np.nan
-y = ((np.log(df["amount"]) > 3.5) & (df["country"] != "BR")).astype(int)
+months = rng.integers(1, 60, n).astype(float)
+country = rng.choice(["FR", "DE", "US"], n)
+cancelled = (rng.random(n) < 1 / (1 + months / 10)).astype(int)
+months[rng.random(n) < 0.1] = np.nan          # 10% are missing
+table = pd.DataFrame({"months": months, "country": country})
 
-numeric = make_pipeline(SimpleImputer(strategy="median", add_indicator=True),
-                        StandardScaler())
-categorical = OneHotEncoder(handle_unknown="ignore")
-pre = ColumnTransformer([("num", numeric, ["amount", "age"]),
-                         ("cat", categorical, ["country"])])
-model = make_pipeline(pre, LogisticRegression(max_iter=1000))
+# Numbers: fill blanks, note what was blank, then rescale
+numbers = make_pipeline(
+    SimpleImputer(strategy="median", add_indicator=True),
+    StandardScaler(),
+)
+# Categories: one yes/no column each; ignore unknown countries
+categories = OneHotEncoder(handle_unknown="ignore")
 
-scores = cross_val_score(model, df, y, cv=5, scoring="roc_auc")
-print(f"ROC-AUC {scores.mean():.3f} ± {scores.std():.3f}")
+prepare = ColumnTransformer([
+    ("numbers", numbers, ["months"]),
+    ("categories", categories, ["country"]),
+])
+model = make_pipeline(prepare, LogisticRegression())
+
+scores = cross_val_score(model, table, cancelled, cv=5, scoring="roc_auc")
+print(scores.mean().round(2))
 ```
 
-The fitted `model` is also the deployable artefact: serialise the whole pipeline, not just
-the estimator, and the serving path applies exactly the transforms the training path did.
+`cross_val_score` splits the data five ways and uses each part once for validation, which is
+called **cross-validation**. Because `model` is a pipeline, the median and the scaling are
+learned again each time, from the training part only.
 
-## Training–serving skew
+There's a second benefit. When you save the pipeline, you save the preprocessing with the
+model, so the live system prepares data in the same way. When the two differ, it's called
+**training–serving skew**, one of the most common bugs in real ML systems. Chapter 6 returns
+to it.
 
-The most common production bug in classical ML is a feature computed one way offline and
-another way online, for example in a batch SQL job at training time and a hand-written
-service at request time. Typical causes:
+## Making better features
 
-- Reimplemented logic that differs in a default, a rounding rule, a time zone or the handling of nulls.
-- Aggregates such as "purchases in the last 30 days" computed over complete history offline and over a partial or lagged window online.
-- **Point-in-time leakage**: a training row joined to a feature value that wasn't yet known at that row's timestamp. The model learns from the future and degrades at launch.
+On tables, a good new feature often helps more than a fancier model. Useful kinds:
 
-The defences are structural: one feature implementation shared by both paths (a feature store
-is this idea as infrastructure), point-in-time-correct joins for training data, and logging
-the features actually served so you can compare them with the training distribution.
+- **Ratios:** this payment ÷ the customer's average payment. "500" means little; "20 times the usual" means a lot.
+- **Counts and averages over time:** payments in the last hour.
+- **Time since something:** days since the last login.
 
-## Feature engineering that pays
-
-On tabular problems, features move the score more than model choice:
-
-- **Ratios and differences** between related columns, such as amount relative to the customer's average.
-- **Group aggregates**: counts, means and recency per user, merchant or device, computed point-in-time.
-- **Date parts and time-since-event** features, not raw timestamps.
-- **Domain knowledge** about what a column means, which is the source of most of the above.
-
-Trees find interactions themselves but still benefit from ratios, because a ratio is hard to
-approximate with axis-aligned splits. Linear models need the interactions spelled out.
+Check each one with a single question: *would I have known this at the moment of the
+prediction?* "Number of refund requests" is a great predictor of fraud, and useless if the
+refunds come a week later.
 
 ## What to take away
 
-- Scale for distance-, gradient- and penalty-based models; trees don't care.
-- One-hot with `handle_unknown="ignore"` for linear models; target encoding only out-of-fold.
-- Keep a missing-indicator: missing is often signal.
-- Put every fitted transform in a `Pipeline`, cross-validate the pipeline, and ship the pipeline.
-- Training–serving skew and point-in-time leakage are the classic production failures; share one feature implementation and log what was served.
+- Rescale numbers for most models, but not for trees. One-hot encode small categories.
+- Fill in missing values, and record that they were missing.
+- Split first, then learn all preprocessing from the training part.
+- Use a pipeline: it prevents leakage and ships the preprocessing with the model.
+- Only use features you would really have at prediction time.
 
 ## References
 
-- [scikit-learn — pipelines and composite estimators](https://scikit-learn.org/stable/modules/compose.html), [preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html), and [`TargetEncoder`](https://scikit-learn.org/stable/modules/preprocessing.html#target-encoder)
-- [scikit-learn — common pitfalls and recommended practices](https://scikit-learn.org/stable/common_pitfalls.html) — preprocessing leakage, with examples
-- Sculley et al., [*Hidden Technical Debt in Machine Learning Systems*](https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html) (NeurIPS 2015)
-- Google, [*Rules of Machine Learning*](https://developers.google.com/machine-learning/guides/rules-of-ml) — rules 29–37 on training–serving skew
+- [scikit-learn — common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html) — leakage shown with code
+- scikit-learn — [preprocessing](https://scikit-learn.org/stable/modules/preprocessing.html) and [pipelines](https://scikit-learn.org/stable/modules/compose.html)
