@@ -1,6 +1,6 @@
 ---
 title: "Metrics & Imbalanced Data"
-description: "Precision, recall, ROC and PR curves, calibration, and what to do — and not do — when the positive class is rare."
+description: "Why 99% accuracy can be worthless, and the handful of numbers that tell you whether a model is actually useful."
 track: 5
 chapter: 5
 page: 6
@@ -8,116 +8,125 @@ readMinutes: 5
 ---
 
 :::info[Prerequisites]
-**Linear & Logistic Regression** — predicted probabilities and log-loss. **Evaluation &
-Where CV Models Fail** (Chapter 2) covers thresholds from the vision side.
+**Linear & Logistic Regression** — a classifier outputs a probability.
 :::
 
-## Accuracy hides the interesting errors
+## The 99% accurate model that does nothing
 
-With 1% positives, a model that always predicts "negative" is 99% accurate and useless.
-Classification metrics start from the **confusion matrix** at a chosen threshold:
+An online shop has 1,000 payments, and 10 are fraud. A "model" that always says *not fraud*
+is right 990 times out of 1,000. It is 99% accurate and catches nothing.
 
-| | Predicted positive | Predicted negative |
+When one class is rare, the data is **imbalanced**, and accuracy stops being useful. You need
+to look at the *kinds* of mistake.
+
+## Four possible outcomes
+
+Suppose a real model flags 20 payments, and 8 of those are fraud:
+
+| | Flagged as fraud | Not flagged |
 | --- | --- | --- |
-| **Actually positive** | True positive (TP) | False negative (FN) |
-| **Actually negative** | False positive (FP) | True negative (TN) |
+| **Really fraud** (10) | 8 — true positives | 2 — false negatives (missed) |
+| **Really fine** (990) | 12 — false positives (false alarms) | 978 — true negatives |
 
-| Metric | Formula | Question it answers |
-| --- | --- | --- |
-| Precision | TP / (TP + FP) | Of the alerts raised, how many were real? |
-| Recall (sensitivity, TPR) | TP / (TP + FN) | Of the real positives, how many were caught? |
-| False positive rate | FP / (FP + TN) | Of the negatives, how many were wrongly flagged? |
-| F1 | Harmonic mean of precision and recall | A single number when both matter equally |
+This is a **confusion matrix**. Two questions matter most:
 
-Precision and recall trade off through the threshold, and **the threshold is a product
-decision**: it should come from the relative cost of a missed fraud versus a blocked
-legitimate customer, not from the default 0.5. Pick it on validation data, against the
-metric the business actually pays for.
+- **Precision:** when it flags something, how often is it right? 8 of 20, or **40%**.
+- **Recall:** of all the real fraud, how much did it catch? 8 of 10, or **80%**.
 
-## Threshold-free metrics: ROC versus PR
+This model's accuracy is 98.6%, *lower* than the useless one's. Precision and recall show
+that it is far better.
 
-Curves sweep the threshold and summarise every operating point at once.
+**F1** combines the two into one number, here 0.53. It is low if either one is low.
 
-**ROC-AUC** plots TPR against FPR. Its area has a clean meaning: the probability that a random
-positive is scored above a random negative. That makes it a pure **ranking** metric:
+## You choose the trade-off
+
+The model gives each payment a probability, and you decide how high is high enough to flag.
+That cut-off is the **threshold**.
+
+- **Lower it**, and you flag more: more fraud caught (recall up), more false alarms (precision usually down).
+- **Raise it**, and you flag less: fewer false alarms, more missed fraud.
+
+0.5 is only a default. The right threshold depends on what each mistake costs. If missing a
+fraud costs far more than checking a good customer, set it low. Choose it on validation data.
+
+## Judging the model without picking a threshold
+
+### ROC-AUC: does it rank things in the right order?
+
+Take one random fraud and one random normal payment. **ROC-AUC** is the chance that the model
+gives the fraud the higher score. 1.0 is perfect and 0.5 is coin-flipping.
 
 ```python
-import numpy as np
+def auc(fraud_scores, normal_scores):
+    wins = 0
+    for f in fraud_scores:
+        for n in normal_scores:
+            if f > n:
+                wins += 1
+            elif f == n:
+                wins += 0.5
+    return wins / (len(fraud_scores) * len(normal_scores))
 
-def auc_by_ranking(y, scores):
-    pos, neg = scores[y == 1], scores[y == 0]
-    wins = (pos[:, None] > neg[None, :]).sum()
-    ties = (pos[:, None] == neg[None, :]).sum()
-    return (wins + 0.5 * ties) / (len(pos) * len(neg))
+print(auc([0.9, 0.6], [0.7, 0.3, 0.1]))   # 5 wins out of 6 = 0.83
 ```
 
-That definition explains both of ROC-AUC's properties. It is unaffected by class prevalence,
-and that is also its weakness on rare positives. FPR divides by the (huge) number of negatives,
-so at 0.1% prevalence a model that raises about ten false alarms for every real catch can still
-post an AUC above 0.95.
+The name comes from a chart, the ROC curve, which plots recall against the **false positive
+rate** (the share of normal payments wrongly flagged) at every threshold. AUC is the *area
+under the curve*, and it equals the ranking chance above.
 
-**PR-AUC** (usually computed as **average precision**) plots precision against recall. Precision
-divides by the number of predicted positives, so false alarms show up directly. Its baseline is
-the positive rate, so 0.10 means something very different at 1% prevalence than at 30%. When
-positives are rare and what you care about is the quality of the top of the ranking, which
-covers fraud, defects, search and alerting, PR-AUC is the more informative summary.
+### PR-AUC: better when the thing you want is rare
 
-| | ROC-AUC | PR-AUC / average precision |
+ROC-AUC can look great while the model is annoying to use. Suppose there are 10 frauds among
+10,000 payments, and the model wrongly flags just 1% of the normal ones. That sounds tiny,
+but it is about 100 false alarms for at most 10 real frauds.
+
+**PR-AUC** is the area under the precision–recall curve. Precision counts those false alarms
+directly, so PR-AUC shows the problem. Random guessing scores 0.5 on ROC-AUC, but on PR-AUC
+it scores only the share of positives, which here is 0.001. So judge a PR-AUC against that
+baseline, not against 0.5.
+
+## Can you believe the probability?
+
+When a forecast says "80% chance of rain", it should rain on about 80% of such days. A model
+like that is **calibrated**.
+
+Ranking and calibration are different things. Halve every score and the order stays the
+same, so ROC-AUC doesn't change, but the probabilities are now wrong.
+
+It matters when you use the number itself, for example to compute an expected loss as
+probability × amount. To check, group predictions near 10%, 20% and so on, and compare each
+group with what really happened. If they don't match, you can train a small correction on
+held-out data; scikit-learn's `CalibratedClassifierCV` does this.
+
+## What to do about rare classes
+
+Try these in order, and stop when the result is good enough:
+
+1. **Use the right metric.** Precision, recall or PR-AUC, never accuracy.
+2. **Move the threshold.** A model trained on rare events gives low scores, but often ranks them well. This alone may solve it.
+3. **Weight the classes.** Tell training that missing a fraud counts more, for example with `class_weight="balanced"`.
+4. **Resample.** Show the model fewer normal examples, or repeat the rare ones. Do this only to the training data, never to the validation data, which must look like real life.
+
+Steps 3 and 4 make the model think fraud is more common than it is, so its probabilities come
+out too high. Recalibrate if you need them.
+
+## When the answer is a number
+
+| Metric | Meaning | Notice |
 | --- | --- | --- |
-| Random baseline | 0.5 | The positive rate |
-| Sensitive to prevalence | No | Yes |
-| Sees false alarms when negatives dominate | Barely | Clearly |
-| Comparable across datasets | Yes | Only at similar prevalence |
-
-## Calibration
-
-A model is **calibrated** if, among predictions of 0.8, about 80% are positive. Ranking metrics
-can't see calibration: any monotonic distortion of the scores leaves AUC unchanged. It matters
-whenever a probability is consumed as a probability, for example in expected-cost
-calculations, ranking by expected value, or combining several models' outputs.
-
-- **Check it** with a reliability diagram (predicted probability bucketed against observed rate), and score it with log-loss or the Brier score, both of which reward calibration as well as ranking.
-- **Typical behaviour:** logistic regression is usually well calibrated. Naive Bayes is pushed to the extremes, random forests are pulled away from them, SVMs produce margins rather than probabilities, and boosted trees vary.
-- **Fix it** after training with Platt scaling (a logistic fit on the scores) or isotonic regression (a monotone step function, which needs more data). scikit-learn's `CalibratedClassifierCV` fits either on held-out folds. Never calibrate on the data the model was trained on.
-
-## Imbalanced classes
-
-Imbalance is mostly an evaluation problem, not a modelling one. In order:
-
-1. **Fix the metric first.** Use precision/recall, PR-AUC, or a cost-weighted metric, and stratify the cross-validation folds so every fold has positives.
-2. **Move the threshold.** A model trained on imbalanced data with a proper loss still ranks well. Its scores are just low, so choosing the threshold from the precision–recall curve is often all that's needed.
-3. **Reweight the loss.** `class_weight="balanced"` or a per-sample weight makes errors on the rare class cost more. It is cheap and doesn't discard or invent data.
-4. **Resample, cautiously.** Undersampling the majority class speeds training on huge datasets. Oversampling, including synthetic methods such as SMOTE, tends to help weak learners more than strong ones, and studies of boosted trees often find it adds little over tuning the threshold.
-
-Reweighting and resampling both **distort the predicted probabilities**: a model trained at
-50/50 predicts as if positives were common. If the output is used as a probability,
-recalibrate on data with the true class balance. Resample only the training folds, never the
-validation set, or the metric describes a world you won't be deployed in.
-
-## Regression metrics, briefly
-
-| Metric | Optimum it rewards | Notes |
-| --- | --- | --- |
-| RMSE | The conditional mean | Squares errors, so dominated by the largest ones |
-| MAE | The conditional median | Robust to outliers; less sensitive to a few large misses |
-| MAPE | — | Undefined at zero, and penalises over-forecasts more than under-forecasts |
-| R² | — | Variance explained relative to predicting the mean; can be negative on held-out data |
-
-The metric implies a loss. If the business is scored on MAE, training on squared error
-optimises for the wrong central value.
+| **MAE** | Average size of the mistake | Easy to explain; treats all mistakes evenly |
+| **RMSE** | Square the mistakes, average, take the root | Large mistakes count much more |
+| **R²** | Share of the variation explained | 1 is perfect; 0 is no better than always guessing the average |
 
 ## What to take away
 
-- Accuracy is uninformative under imbalance; start from the confusion matrix.
-- The threshold is a cost decision made on validation data, not 0.5.
-- ROC-AUC is the probability a positive outranks a negative. It ignores prevalence, so it flatters models on rare positives; prefer PR-AUC there.
-- Calibration is separate from ranking. Check it with a reliability diagram and fix it on held-out data.
-- For imbalance: fix the metric, move the threshold, reweight, and only then resample, and recalibrate if you did.
+- Accuracy misleads when one class is rare.
+- Precision: how many alarms are real. Recall: how much of the real thing you caught.
+- The threshold is your decision, based on what each mistake costs.
+- ROC-AUC measures ranking; prefer PR-AUC when positives are rare.
+- For rare classes, fix the metric and threshold before touching the data.
 
 ## References
 
-- [scikit-learn — model evaluation metrics](https://scikit-learn.org/stable/modules/model_evaluation.html) and [probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
-- Fawcett, [*An introduction to ROC analysis*](https://doi.org/10.1016/j.patrec.2005.10.010) (Pattern Recognition Letters, 2006)
-- Saito & Rehmsmeier, [*The Precision-Recall Plot Is More Informative than the ROC Plot When Evaluating Binary Classifiers on Imbalanced Datasets*](https://doi.org/10.1371/journal.pone.0118432) (PLOS ONE, 2015)
-- Niculescu-Mizil & Caruana, [*Predicting Good Probabilities with Supervised Learning*](https://doi.org/10.1145/1102351.1102430) (ICML 2005)
-- Elor & Averbuch-Elor, [*To SMOTE, or not to SMOTE?*](https://arxiv.org/abs/2201.08528) (2022)
+- [scikit-learn — metrics and scoring](https://scikit-learn.org/stable/modules/model_evaluation.html) and [probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
+- Saito & Rehmsmeier, [*The Precision-Recall Plot Is More Informative than the ROC Plot When Evaluating Binary Classifiers on Imbalanced Datasets*](https://doi.org/10.1371/journal.pone.0118432) (2015)

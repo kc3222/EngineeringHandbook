@@ -1,6 +1,6 @@
 ---
 title: "Model Artifacts & Reproducibility"
-description: "A model is code plus data plus configuration — version all three, register what ships, and serialise it in a format you can safely load."
+description: "How to know exactly which model is running, rebuild it if you need to, and save it safely."
 track: 5
 chapter: 6
 page: 2
@@ -8,81 +8,101 @@ readMinutes: 4
 ---
 
 :::info[Prerequisites]
-**Features & Pipelines** (Chapter 5) — shipping the whole pipeline, not just the estimator.
+**Features & Pipelines** (Chapter 5) — saving the preprocessing together with the model.
 :::
 
-## A model has three inputs
+## "Which model is this?"
 
-Ordinary software is reproducible from its source. A model isn't: it is the output of
-**code** (training script, preprocessing, library versions), **data** (the exact rows and
-labels, as of a point in time), and **configuration** (hyperparameters, random seeds, the
-feature list). Change any one and you have a different model. To answer "what is serving,
-and why does it behave like this?", every production model needs a record of all three.
+The fraud model starts blocking good customers. Someone asks: which version is running? What
+data was it trained on? Can we go back to last month's?
 
-| Input | Versioned by | Common mistake |
+If the answer is a file called `model_final_v2.pkl` on somebody's laptop, you are stuck. This
+page is about never being in that position.
+
+The saved model file is called an **artifact**. Being able to make the same model again is
+called **reproducibility**.
+
+## A model is like a cake
+
+To bake the same cake twice, you need the same recipe, the same ingredients and the same oven
+settings. A model also has three inputs:
+
+| Cake | Model | How to record it |
 | --- | --- | --- |
-| Code | Git commit, plus a locked dependency file or container image digest | Training from an uncommitted notebook; unpinned library versions |
-| Data | An immutable snapshot or a query pinned to a timestamp, identified by a hash or version | Training on "the table", which changes underneath you |
-| Configuration | A config file committed alongside the code, logged with the run | Hyperparameters passed on the command line and lost |
+| Recipe | **Code**, including library versions | A Git commit, and a file that fixes the versions |
+| Ingredients | **Data** it was trained on | A saved copy that never changes, with a name or date |
+| Oven settings | **Configuration**: the settings you chose | A settings file saved with each training run |
 
-Library versions belong in the code row for a concrete reason. A model trained under one
-version of scikit-learn, XGBoost or PyTorch is not guaranteed to load, or to predict
-identically, under another. Pin them in the training environment and the serving
-environment to the same versions, ideally by using the same image for both.
+Ordinary software needs only the first. With models, people usually forget the second. "I
+trained on the payments table" isn't enough, because that table has new rows every minute.
+Save a snapshot.
 
-## Experiment tracking and the registry
+Library versions matter more than you might expect. A model saved with one version of
+scikit-learn may fail to load in another, or load and behave differently. Use the same
+versions for training and for running, ideally by using the same container image.
 
-An **experiment tracker** (MLflow, Weights & Biases, and similar) records each training run:
-its code version, data version, parameters, metrics and output artifact. It answers "which
-run produced the best validation score, and how do I reproduce it?"
+### Do you need an identical copy?
 
-A **model registry** sits on top and records which artifacts are *approved*: a named model
-with numbered versions and a stage or alias such as `staging` or `production`. Serving loads
-"the current production version of `fraud-scorer`", never a file path, and promotion or
-rollback becomes a metadata change rather than a redeploy. Each registry entry should link
-back to its training run, so the lineage from a prediction back to the data is one hop each
-way.
+Usually not. Training involves randomness: how the data is shuffled, or which rows each tree
+sees. Setting a **random seed** removes most of it, but small differences can remain,
+especially on GPUs. Aim for a rebuilt model that *scores about the same*, rather than one that
+matches byte for byte.
 
-## Serialising a model safely
+## Two tools that keep the records
 
-The convenient formats are not the safe ones:
+**An experiment tracker is a lab notebook.** Each time you train, it records the code version,
+data, settings and resulting scores. Later you can ask which run was best and what was
+different about it.
 
-| Format | Loads in | Risk / limitation |
-| --- | --- | --- |
-| `pickle` / `joblib` | The same Python and library versions | **Executes arbitrary code on load.** Never load one from an untrusted source |
-| `skops` | Python with scikit-learn | Restricts which types may load; designed as a safer pickle for scikit-learn |
-| Library-native (XGBoost JSON/UBJSON, LightGBM text, PyTorch `state_dict`) | That library, across versions where it promises compatibility | Weights only; preprocessing must be shipped separately |
-| ONNX | Any ONNX runtime, many languages | Not every operator or custom transform converts; verify outputs after export |
+**A model registry is a library of approved models.** Each model has a name and numbered
+versions, and a label marks the one in use:
 
-Pickle's risk is not theoretical. Unpickling can call any importable function, so loading a
-model file is equivalent to running code its author wrote. Treat model files like
-executables: load only from your own registry, with access controls on who can write to it.
+```text
+fraud-model
+  version 7   retired
+  version 8   production    <- the live system loads this one
+  version 9   being tested
+```
 
-Whichever format you use, **test the round trip**. Load the saved artifact in the serving
-environment and assert that its predictions on a fixed set of inputs match the predictions
-the training run logged. That one test catches version mismatches, export bugs and missing
-preprocessing.
+The live system asks for "the production version of fraud-model", not for a particular file.
+So if version 8 misbehaves, you move the label back to version 7. Undoing a release, called a
+**rollback**, takes seconds and no new code.
 
-## Determinism, honestly
+MLflow is a widely used open-source tool that does both jobs.
 
-Exact bit-for-bit reproducibility is often unattainable. Parallel tree building, GPU
-kernels and floating-point reduction order all introduce small run-to-run differences.
-What you need is **reproducibility to within noise**: rerunning a training job from its
-recorded inputs gives a model whose validation metric falls inside the run-to-run spread you
-have measured. Fix the seeds anyway, because it removes the largest sources of variation,
-but don't build a process that depends on identical bytes.
+## Saving the model safely
+
+In Python, the easy way to save a model is **pickle**, or its relative `joblib`. It has one
+serious problem: **opening a pickle file can run any code hidden inside it.** Opening one from
+a stranger is like running a program from a stranger.
+
+| Format | Use it when |
+| --- | --- |
+| `pickle` / `joblib` | You made the file yourself and control where it is stored |
+| `skops` | You want a safer option for scikit-learn models; it checks what's inside before loading |
+| The library's own format, such as XGBoost's JSON | You only need the model itself; save the preprocessing separately |
+| **ONNX** | The model must run outside Python, or on many kinds of system |
+
+### Test the saved copy
+
+Before using a saved model, run one simple check:
+
+1. After training, predict on 100 example payments and save the answers.
+2. Load the saved model in the live environment and predict on the same 100.
+3. The two sets of answers should match, apart from tiny rounding differences.
+
+This catches wrong library versions, missing preprocessing and faulty conversions, all before
+a customer is affected.
 
 ## What to take away
 
-- Version code, data and configuration together; a model is the product of all three.
-- Pin library versions, and train and serve from the same image where you can.
-- Serve from a registry alias, so promotion and rollback are metadata changes.
-- Pickle runs code on load; load model files only from a registry you control.
-- Test the round trip: the loaded artifact must reproduce the predictions logged at training time.
+- A model comes from code, data and settings. Record all three every time you train.
+- An experiment tracker records every attempt; a registry says which version is live.
+- Let the live system load by label, so a rollback only means moving the label.
+- Never open a pickle file from someone you don't trust.
+- Check that the saved model gives the same answers as the original.
 
 ## References
 
-- [scikit-learn — model persistence](https://scikit-learn.org/stable/model_persistence.html) — pickle, `skops` and ONNX, with the security caveats
-- [Python — `pickle` module](https://docs.python.org/3/library/pickle.html), whose documentation warns against unpickling untrusted data
-- [MLflow — tracking](https://mlflow.org/docs/latest/ml/tracking/) and [model registry](https://mlflow.org/docs/latest/ml/model-registry/)
-- [ONNX](https://onnx.ai/) — the cross-runtime model format
+- [scikit-learn — model persistence](https://scikit-learn.org/stable/model_persistence.html) — compares the ways to save a model, including the security risks
+- MLflow — [tracking](https://mlflow.org/docs/latest/ml/tracking/) and [model registry](https://mlflow.org/docs/latest/ml/model-registry/)

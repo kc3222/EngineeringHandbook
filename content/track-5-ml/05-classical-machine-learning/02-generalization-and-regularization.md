@@ -1,6 +1,6 @@
 ---
 title: "Generalization & Regularization"
-description: "Bias, variance, and the knobs that trade one for the other — plus how to tell from a learning curve which problem you actually have."
+description: "Why a model can be perfect on old data and poor on new data, how to spot it, and how to stop it."
 track: 5
 chapter: 5
 page: 2
@@ -8,120 +8,137 @@ readMinutes: 5
 ---
 
 :::info[Prerequisites]
-None. **Validation Discipline** (Chapter 4) covers *how* to split data; this page covers
-what the numbers on either side of the split are telling you.
+The vocabulary table in this chapter's overview.
 :::
 
-## The goal is the error you can't see
+## Memorising is not learning
 
-A model is fitted on a training set and judged on data it has never seen. The training error
-is always optimistic, because the model chose its parameters to make that exact number
-small. What matters is the **generalisation error**: the expected loss on fresh draws from
-the same distribution. You estimate it with held-out data, and every decision in this
-chapter is ultimately about making that held-out number low and trustworthy.
+Picture two students preparing for an exam with last year's paper. One learns the method.
+The other memorises the answers. On last year's paper the memoriser scores 100%. On this
+year's paper, with new questions, they do badly.
 
-## Bias and variance
+Models do the same thing. Doing well on data the model has never seen is called
+**generalisation**, and it is the only thing that matters, because you already know the
+answers for the old data.
 
-For squared error, the expected test error at a point splits exactly into three parts:
+To measure it, hide some data before training:
 
-```text
-E[(y - f̂(x))²] = Bias[f̂(x)]² + Var[f̂(x)] + σ²
-```
+- The **training set** is what the model learns from.
+- The **validation set** is kept aside and used only to check the model.
 
-- **Bias** is how far the *average* model (over many training sets) sits from the truth. A straight line fitted to a curve is biased no matter how much data you give it.
-- **Variance** is how much the fitted model moves when the training set changes. A deep, unpruned tree changes shape with every resample.
-- **σ²** is irreducible noise. No model removes it, and a model that beats it on training data has memorised the noise.
+The error on the validation set is your estimate of how the model will do in real life.
 
-The decomposition is exact only for squared loss, but the intuition carries over to
-classification. Flexible models have low bias and high variance; constrained models the
-reverse. Most of the hyperparameters in classical ML set where a model sits on that
-trade-off:
+## Seeing it happen
 
-| Knob | More flexible (↓ bias, ↑ variance) | More constrained (↑ bias, ↓ variance) |
-| --- | --- | --- |
-| Penalty strength (`alpha`; SVM `C` is its inverse) | Smaller `alpha`, larger `C` | Larger `alpha`, smaller `C` |
-| Tree depth, `min_samples_leaf` | Deeper, smaller leaves | Shallower, larger leaves |
-| kNN `k` | Small `k` | Large `k` |
-| Boosting rounds | More rounds | Fewer rounds / early stopping |
-| Features | More features, interactions | Fewer features |
-
-Two levers reduce variance without adding bias: **more data**, and **averaging** many
-high-variance models (bagging and random forests, on the next-but-one page).
-
-## Regularisation
-
-Regularisation adds a penalty on model complexity to the training loss, so the optimiser has
-to pay for every unit of flexibility it uses. For linear models the penalty is on the size of
-the weights:
-
-| Penalty | Term added to the loss | Effect | Name |
-| --- | --- | --- | --- |
-| L2 | `alpha * Σ wᵢ²` | Shrinks all weights smoothly toward zero; spreads weight across correlated features | Ridge |
-| L1 | `alpha * Σ abs(wᵢ)` | Drives some weights *exactly* to zero, so it selects features | Lasso |
-| Both | A mix of the two | Sparse, but stable when features are correlated | Elastic net |
-
-L1 produces exact zeros because its penalty has a corner at zero: the gradient of `|w|` does
-not shrink as `w` approaches zero, so small weights are pushed all the way there. L2's
-gradient `2w` vanishes near zero, so weights get small but never vanish.
-
-Two practical consequences:
-
-- **Scale features before penalising them.** The penalty treats every weight the same, so a feature measured in metres is penalised differently from the same feature in millimetres. Standardise first.
-- **Regularisation is not only a penalty term.** Early stopping, tree depth limits, dropout, data augmentation and ensembling all constrain the effective complexity of the model, and they are tuned the same way: by validation error, never training error.
-
-## Diagnosing which problem you have
-
-A **learning curve** plots training and validation error against training-set size, and its
-shape tells you what to do next:
-
-| What you see | Diagnosis | What helps | What doesn't |
-| --- | --- | --- | --- |
-| Both errors high and close together | High bias (underfitting) | More flexible model, more or better features, less regularisation | More data |
-| Training error low, validation error much higher | High variance (overfitting) | More data, more regularisation, simpler model, bagging | More features |
-| Gap closing as data grows | Variance problem that data is fixing | Get more data | — |
+Here we predict flat prices (in thousands) from size. The model is a decision tree, and its
+*depth* controls how complicated it may be. The next pages explain trees; for now, treat
+depth as a complexity dial.
 
 ```python
 import numpy as np
-from sklearn.datasets import make_regression
-from sklearn.linear_model import Ridge
-from sklearn.model_selection import validation_curve
+from sklearn.tree import DecisionTreeRegressor
 
-X, y = make_regression(n_samples=80, n_features=60, n_informative=10,
-                       noise=30.0, random_state=0)
-alphas = np.logspace(-2, 4, 7)
-train, val = validation_curve(Ridge(), X, y, param_name="alpha",
-                              param_range=alphas, cv=5,
-                              scoring="neg_mean_squared_error")
-for a, t, v in zip(alphas, -train.mean(1), -val.mean(1)):
-    print(f"alpha={a:>8.2f}  train={t:8.1f}  val={v:8.1f}")
+rng = np.random.default_rng(1)
+size = rng.uniform(30, 150, 200)
+price = 50 + 3 * size + 40 * np.sin(size / 15) + rng.normal(0, 20, 200)
+X = size.reshape(-1, 1)
+X_train, X_val = X[:100], X[100:]
+y_train, y_val = price[:100], price[100:]
+
+for depth in (1, 3, None):          # None means no limit
+    tree = DecisionTreeRegressor(max_depth=depth, random_state=0)
+    tree.fit(X_train, y_train)
+    train_error = np.abs(tree.predict(X_train) - y_train).mean()
+    val_error = np.abs(tree.predict(X_val) - y_val).mean()
+    print(depth, round(train_error, 1), round(val_error, 1))
 ```
 
-With 60 features and only 80 rows, small `alpha` fits the training folds almost perfectly
-and validates badly; large `alpha` drives both errors up together. Validation error bottoms
-out in between. The best `alpha` is the bottom of the validation curve, not
-the training one. `validation_curve` sweeps a hyperparameter; `learning_curve` sweeps the
-training-set size and produces the diagnostic table above.
+| Depth | Average error on training data | Average error on new data | What happened |
+| --- | --- | --- | --- |
+| 1 | 38.0 | 37.3 | Too simple: wrong everywhere |
+| 3 | 12.8 | **17.4** | About right |
+| No limit | 0.0 | 21.3 | Memorised the training data |
 
-## A note on very large models
+The last row is the important one. Its training error is zero, yet it is worse on new data
+than the depth-3 tree. It learned the random ups and downs of those 100 flats as if they
+were real patterns.
 
-Heavily over-parameterised models, such as large neural networks and very large boosted
-ensembles, can fit training data perfectly and still generalise well, a phenomenon studied
-as *double descent*. That doesn't overturn the trade-off. It shows that parameter count is a
-poor measure of effective complexity once optimisation and implicit regularisation are in
-play. For the models in this chapter, the classical picture holds and is the right one to
-reason with.
+- **Underfitting** is the first row: the model is too simple to capture the pattern.
+- **Overfitting** is the last row: the model has learned noise.
+
+## Bias and variance
+
+These are the formal names for the two ways of being wrong. Imagine training the same kind
+of model many times, each time on a different sample of flats:
+
+- **Bias**: the models are all wrong *in the same way*. A depth-1 tree can only output two prices, so no sample will make it accurate. High bias goes with underfitting.
+- **Variance**: the models *disagree with each other*, because each one latched onto the quirks of its own sample. High variance goes with overfitting.
+
+Making a model more complicated usually lowers bias and raises variance. The **bias–variance
+trade-off** is the search for the point in between where error on new data is lowest. For
+squared error it can be written exactly:
+
+```text
+expected error on new data = bias² + variance + noise
+```
+
+Noise is the randomness in the data itself. No model can remove it.
+
+## Which problem do I have?
+
+Compare the two errors:
+
+| Training error | Validation error | Problem | What to try |
+| --- | --- | --- | --- |
+| High | High, about the same | Underfitting | A more flexible model, better features |
+| Low | Much higher | Overfitting | More data, a simpler model, regularisation |
+| Low | Low, about the same | Neither | Ship it |
+
+Collecting more data helps with overfitting, because noise is harder to memorise when there
+is more of it. It does little for underfitting: a model that is too simple stays too simple.
+
+## Regularisation: making complexity cost something
+
+**Regularisation** is anything that discourages a model from getting more complicated than
+the data justifies. Limiting tree depth is one form.
+
+For models that multiply each feature by a learned number, called a **weight**, the usual
+form is a penalty for large weights. Training then minimises:
+
+```text
+error on the training data  +  alpha × size of the weights
+```
+
+You choose `alpha`. At zero there is no penalty. As it grows, the model must keep its weights
+small unless a large one really pays for itself. There are two common ways to measure size:
+
+| Name | Size is measured as | Effect |
+| --- | --- | --- |
+| **L2**, or ridge | Sum of the *squared* weights | All weights shrink, but rarely to exactly zero |
+| **L1**, or lasso | Sum of the *absolute* weights | Some weights become exactly zero, so those features are dropped |
+
+Why does only L1 reach zero? Think of the penalty as a tax and ask what the model saves by
+shrinking a weight a little:
+
+- With L2, going from 10 to 9 saves 19 (100 − 81), but going from 0.1 to 0 saves only 0.01. Near zero there is almost no reason to continue, so small weights linger.
+- With L1, every step of the same size saves the same amount. A useless weight keeps shrinking until it is gone.
+
+**Put features on the same scale first.** A distance in metres needs a weight 1,000 times
+smaller than the same distance in kilometres, so without rescaling the penalty punishes
+features for their units.
+
+To choose `alpha`, try several values and keep the one with the lowest validation error.
+Never use training error for this: it always prefers no penalty at all.
 
 ## What to take away
 
-- Training error is optimistic by construction; only held-out error estimates generalisation.
-- Bias is systematic error from too rigid a model; variance is sensitivity to the particular training set.
-- L2 shrinks weights, L1 zeros them. Standardise features before applying either.
-- Read the learning curve before acting. More data fixes variance and does nothing for bias.
-- Tune every regularisation knob on validation error, never training error.
+- Only performance on unseen data counts, so always hold some back.
+- Underfitting: both errors are high. Overfitting: training error is low, validation error is much higher.
+- Bias is being consistently wrong; variance is being overly sensitive to the sample.
+- Regularisation makes complexity cost something. L2 shrinks weights; L1 can remove them.
+- Choose settings using validation error.
 
 ## References
 
-- Hastie, Tibshirani & Friedman, [*The Elements of Statistical Learning*](https://hastie.su.domains/ElemStatLearn/), 2nd ed. — §7.3 (bias–variance decomposition) and §3.4 (ridge, lasso)
-- [scikit-learn — validation and learning curves](https://scikit-learn.org/stable/modules/learning_curve.html)
-- Tibshirani, [*Regression Shrinkage and Selection via the Lasso*](https://doi.org/10.1111/j.2517-6161.1996.tb02080.x) (JRSS B, 1996)
-- Belkin et al., [*Reconciling modern machine-learning practice and the classical bias–variance trade-off*](https://doi.org/10.1073/pnas.1903070116) (PNAS, 2019) — double descent
+- [scikit-learn — validation and learning curves](https://scikit-learn.org/stable/modules/learning_curve.html) — the underfitting and overfitting picture, plotted
+- Tibshirani, [*Regression Shrinkage and Selection via the Lasso*](https://doi.org/10.1111/j.2517-6161.1996.tb02080.x) (1996) — the original L1 paper

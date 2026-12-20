@@ -1,6 +1,6 @@
 ---
 title: "Rollouts & A/B Tests"
-description: "Shadow, canary and controlled experiments — how a new model earns its place, how much traffic that takes, and the mistakes that make an A/B test lie."
+description: "How to release a new model without risking everything, and how to tell whether it is really better or just lucky."
 track: 5
 chapter: 6
 page: 5
@@ -8,103 +8,112 @@ readMinutes: 5
 ---
 
 :::info[Prerequisites]
-**Serving Patterns** — model versions in responses. **Validation Discipline** (Chapter 4)
-— the offline evaluation that comes first.
+**Serving Patterns**. No statistics needed; the ideas are explained as they come up.
 :::
 
-## Offline wins are hypotheses
+## Better in testing isn't always better in life
 
-A better validation score says the new model fits historical data better. It doesn't say
-users will behave better. Offline and online metrics diverge for ordinary reasons. The
-offline metric is a proxy, such as log-loss for a click model, while the business metric is
-revenue or retention. The historical data was produced by the *old* model's choices. And
-users react to what they're shown. Treat an offline improvement as a reason to run an online
-test, not as a result.
+Your new fraud model beats the old one on past data. Should you switch?
 
-## Rolling out in stages
+Not yet. Good results on past data are a promising sign, not proof:
 
-| Stage | What happens | What it proves | What it can't |
-| --- | --- | --- | --- |
-| **Shadow** | The new model scores live traffic in parallel; its outputs are logged, not used | It runs, meets latency, and makes sensible predictions on real inputs; you can diff it against production | Anything about user impact, since users never see it |
-| **Canary** | A small slice of traffic (say 1–5%) is served by the new model | No errors, latency or obvious business regressions at small blast radius | Small effects; the slice is too small to measure them |
-| **A/B test** | Users are randomised between old and new for a fixed duration | Causal effect on the metrics you chose, with a confidence interval | Long-term effects beyond the test window |
-| **Ramp and hold-out** | Roll out to 100%, optionally keeping a small long-term hold-out | Effects that build slowly, such as novelty wearing off or retention | — |
+- The old data doesn't show how customers will *react*. A stricter model may annoy good customers until they leave.
+- You measured precision and recall, but the shop cares about money.
+- Something may simply be broken in the live setup.
 
-Shadow mode is cheap and catches a large class of bugs, including skewed features,
-inverted labels, unit errors and latency blowups, before any user is exposed. It is worth
-running for every model change.
+So you release in small, safe steps.
 
-## Designing the experiment
+## Four steps to a safe release
 
-Decide these before the test starts and write them down:
+| Step | What happens | What you learn |
+| --- | --- | --- |
+| **1. Shadow** | The new model scores every real payment, but its answers are only recorded, never used | Does it work, is it fast enough, and are its scores sensible? Nobody is at risk |
+| **2. Canary** | It makes real decisions for about 1% of payments | Does anything go badly wrong? If so, few people are affected |
+| **3. A/B test** | Customers are split at random between the old and new models | Is it truly better? |
+| **4. Full release** | Everyone gets the new model | Keep watching, with the old one ready |
 
-- **The unit of randomisation.** Usually the user, so one person sees one variant consistently. Randomising by request lets the same user see both, which contaminates any metric about behaviour over time.
-- **One primary metric** the decision rides on, plus **guardrail metrics** that must not regress (latency, error rate, complaints, revenue). Many metrics with no primary one invites picking whichever moved.
-- **The minimum effect worth detecting**, which sets the sample size.
-- **The duration**, in whole weeks, so day-of-week patterns are balanced.
+The canary is named after the birds miners once carried to warn them of gas.
 
-Sample size for comparing two conversion rates follows from the effect you need to see,
-the significance level `α` and the power `1 − β`:
+## How an A/B test works
+
+Split customers at random. Group A keeps the old model and group B gets the new one. Because
+the split is random, the groups are alike in every other way, so a real difference in results
+must come from the model.
+
+Decide four things *before* you start:
+
+1. **What you split.** Usually customers, not payments, so that each person has a consistent experience.
+2. **One main measure of success**, such as the share of customers who complete an order.
+3. **A few things that must not get worse**, such as speed or complaints. These are **guardrails**.
+4. **How long to run.** Use whole weeks, since weekends differ from weekdays.
+
+## Is it real, or just luck?
+
+Flip a fair coin 10 times and you might get 7 heads. That doesn't make the coin unfair. In the
+same way, group B may look better by chance. The smaller the difference, the more people you
+need before you can trust it.
+
+Suppose 5% of customers complete an order. How many people does each group need?
+
+| Improvement you want to detect | People per group |
+| --- | --- |
+| 5% → 5.5% (a 10% rise) | about 31,000 |
+| 5% → 5.1% (a 2% rise) | about 750,000 |
+
+An effect one-fifth the size needs roughly 25 times as many people. This is why small
+improvements are so hard to prove.
 
 ```python
 from scipy.stats import norm
 
-def users_per_arm(p_base, rel_lift, alpha=0.05, power=0.8):
-    p_new = p_base * (1 + rel_lift)
-    z = norm.ppf(1 - alpha / 2) + norm.ppf(power)
-    var = p_base * (1 - p_base) + p_new * (1 - p_new)
-    return int(z**2 * var / (p_new - p_base) ** 2) + 1
+def people_per_group(old_rate, new_rate):
+    # 1.96: accept a 5% risk of a false alarm
+    # 0.84: want an 80% chance of spotting a real effect
+    z = norm.ppf(0.975) + norm.ppf(0.80)
+    spread = old_rate * (1 - old_rate) + new_rate * (1 - new_rate)
+    return round(z**2 * spread / (new_rate - old_rate) ** 2)
 
-print(users_per_arm(0.05, 0.02))   # 752700: 2% relative lift on 5%
-print(users_per_arm(0.05, 0.10))   # 31231: 10% relative lift on 5%
+print(people_per_group(0.05, 0.055))   # 31231
+print(people_per_group(0.05, 0.051))   # 752700
 ```
 
-Detecting a 2% relative lift on a 5% conversion rate takes roughly 750,000 users *per arm*;
-a 10% lift takes about 31,000. The required sample grows with the inverse square of the
-effect, which is why small improvements are expensive to prove. When traffic is short,
-variance reduction such as CUPED (adjusting the metric using each user's pre-experiment
-behaviour) can cut the required sample substantially.
+Two terms from those comments come up often:
 
-## How A/B tests lie
+- **Significance level**, usually 5%: how often you would announce a winner when the two are really equal.
+- **Power**, usually 80%: how often you would spot a real difference of the size you planned for.
 
-- **Peeking.** Checking significance every day and stopping the first time `p < 0.05` inflates the false-positive rate far beyond 5%. With twenty looks at an A/A test, about a quarter of runs declare a winner. Fix the sample size in advance, or use a sequential method designed for continuous monitoring.
-- **Sample ratio mismatch (SRM).** If a 50/50 split delivers 50.8/49.2 on a million users, something in assignment or logging is broken, and the result can't be trusted however good it looks. Check it with a chi-squared test before reading any metric.
-- **Multiple comparisons.** Twenty metrics at `α = 0.05` will produce about one false "win" by chance. That is why the primary metric is fixed up front.
-- **Novelty and primacy effects.** Users react to change itself. Early results may not persist, which is what a longer test or a hold-out is for.
-- **Interference.** When users affect each other, as in marketplaces, social feeds or shared inventory, the treatment leaks into control and per-user randomisation is biased. These settings need cluster or switchback designs.
+A **p-value** belongs with the first. It says how surprising your result would be if the
+models were really equal. Below 0.05 is the usual line for calling a result **statistically
+significant**. It is *not* the chance that the new model is better.
 
-```python
-from scipy.stats import chisquare
+## Four ways to fool yourself
 
-def srm_p_value(n_control, n_treatment, expected_share=0.5):
-    total = n_control + n_treatment
-    expected = [total * (1 - expected_share), total * expected_share]
-    return chisquare([n_control, n_treatment], f_exp=expected).pvalue
+**Stopping early because it looks good.** Results bounce around at first. If you check 20 times
+during a test and stop at the first "significant" result, you'll declare a false winner about
+a quarter of the time, not 5%. Choose the length in advance and wait. (Special *sequential*
+tests do allow early checks.)
 
-print(srm_p_value(500_000, 500_000))   # 1.0, balanced
-print(srm_p_value(508_000, 492_000))   # far below 0.001, broken
-```
+**Measuring too many things.** Look at 20 measures and, on average, one will look significant
+by luck alone. That's why you choose a single main measure first.
 
-## Faster comparisons for rankers
+**Uneven groups.** You asked for a 50/50 split of a million people and got 508,000 and
+492,000. That looks close, but chance almost never produces a gap that big at this size.
+Something is broken, so fix it before believing any result. This is called a **sample ratio
+mismatch**.
 
-For ranking and recommendation, **interleaving** merges the two rankers' results into one
-list per user and credits whichever model's items get clicked. Each user compares both
-models directly, so it often needs far less traffic than an A/B test to decide which ranker
-is better. It doesn't measure the size of a business effect, so it is typically used to
-shortlist candidates before a full A/B test.
+**Excitement about anything new.** People may click more just because something changed. Run
+the test long enough for that to fade.
 
 ## What to take away
 
-- An offline win is a hypothesis; the online test is the evidence.
-- Shadow, then canary, then A/B, then ramp. Shadow mode is cheap and catches most bugs.
-- Fix the unit, primary metric, guardrails, minimum detectable effect and duration before starting.
-- Sample size scales with one over the effect squared; small lifts need very large tests.
-- Don't peek without a sequential method, and check sample ratio mismatch before reading results.
+- Good results on past data are a reason to test, not a reason to switch.
+- Release in steps: shadow, canary, A/B test, everyone.
+- Random groups let you credit the difference to the model.
+- Small improvements need huge tests. Work out the size first.
+- Don't stop early, choose one main measure, and check that the groups are the size you asked for.
 
 ## References
 
-- Kohavi, Tang & Xu, [*Trustworthy Online Controlled Experiments*](https://experimentguide.com/) (Cambridge University Press, 2020) — the standard practical reference
-- Fabijan et al., [*Diagnosing Sample Ratio Mismatch in Online Controlled Experiments*](https://doi.org/10.1145/3292500.3330722) (KDD 2019)
-- Deng, Xu, Kohavi & Walker, [*Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data*](https://doi.org/10.1145/2433396.2433413) (WSDM 2013) — CUPED
-- Johari, Koomen, Pekelis & Walsh, [*Always Valid Inference: Continuous Monitoring of A/B Tests*](https://doi.org/10.1287/opre.2021.2135) (Operations Research, 2022) — peeking and sequential tests
-- Chapelle, Joachims, Radlinski & Yue, [*Large-Scale Validation and Analysis of Interleaved Search Evaluation*](https://doi.org/10.1145/2094072.2094078) (ACM TOIS, 2012)
+- Kohavi, Tang & Xu, [*Trustworthy Online Controlled Experiments*](https://experimentguide.com/) (2020) — the standard book on A/B testing, and very readable
+- Fabijan et al., [*Diagnosing Sample Ratio Mismatch in Online Controlled Experiments*](https://doi.org/10.1145/3292500.3330722) (2019)
+- Johari et al., [*Always Valid Inference: Continuous Monitoring of A/B Tests*](https://doi.org/10.1287/opre.2021.2135) (2022) — how to check early without fooling yourself

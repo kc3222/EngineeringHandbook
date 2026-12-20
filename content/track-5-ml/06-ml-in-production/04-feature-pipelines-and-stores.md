@@ -1,6 +1,6 @@
 ---
 title: "Feature Pipelines & Stores"
-description: "One feature definition, two stores: why online and offline features drift apart, and the point-in-time join that keeps training honest."
+description: "The model needs the same inputs in training and in real life. Why that is harder than it sounds, and how to get it right."
 track: 5
 chapter: 6
 page: 4
@@ -8,88 +8,107 @@ readMinutes: 4
 ---
 
 :::info[Prerequisites]
-**Features & Pipelines** (Chapter 5) — training–serving skew and point-in-time leakage.
-**Serving Patterns** — why online features have a latency budget.
+**Features & Pipelines** (Chapter 5) — what a feature is, and what leakage means. **Serving
+Patterns** — batch versus online.
 :::
 
-## Two consumers, opposite needs
+## The same number, calculated twice
 
-The same feature, "number of transactions by this card in the last hour", is needed twice:
+One of the fraud model's best inputs is *how many payments this card made in the last hour*.
+You need that number in two places:
 
-| | Training | Online serving |
+- **For training:** for millions of old payments, what was the count *at that time*?
+- **For live use:** for this one payment, what is the count *right now*, within milliseconds?
+
+These are such different jobs that they often get written twice: a data scientist writes a
+query over the history, and an engineer writes code for the live service. Then small
+differences creep in. One version counts refused payments and the other doesn't. One uses
+UTC and the other local time.
+
+The model learned from one definition and is being fed another. Nothing crashes; predictions
+just get worse. This is **training–serving skew**.
+
+## The fix: one definition, two copies
+
+Write the calculation once, and store the results in two places:
+
+| | Offline store | Online store |
 | --- | --- | --- |
-| Reads | Millions of historical rows at once | One entity, now |
-| Needs | The value **as it was** at each past timestamp | The value **as it is**, within milliseconds |
-| Storage | Warehouse or lake (columnar, cheap, slow) | Key-value store (Redis, DynamoDB, Bigtable; fast, expensive) |
+| Holds | The full history | Only the latest value |
+| Built for | Reading millions of rows | Reading one value very quickly |
+| Used in | Training | Live predictions |
+| Typical technology | A data warehouse | A fast key-value store such as Redis |
 
-Building the two paths separately means writing the feature twice, usually in two languages
-by two people, and training–serving skew follows almost by construction. A **feature store**
-(Feast, Tecton, and the managed ones in most cloud ML platforms) is the pattern that fixes
-this: one feature definition, materialised into an **offline store** for training and an
-**online store** for serving, with a single transformation path feeding both.
+A **feature store** is a tool that manages this for you; Feast is an open-source one. A small
+team may not need one. A shared piece of code and a job that fills both places can be enough.
+What matters is having *one* definition.
 
-You don't need the product to use the pattern. What matters is the property: **one
-definition, computed once, read two ways.** A small team can get most of it from a shared
-feature library and a scheduled job that writes the latest values to a cache.
+## Don't let the model see the future
 
-## The point-in-time join
+Building the training data has its own trap. Here is one card's history:
 
-Building a training set means joining each labelled event to the feature values that were
-known **at that event's timestamp**. Not the latest values, and not values computed with
-data that arrived afterwards. Getting this wrong leaks the future into training. The model
-looks excellent offline and degrades the day it launches.
+| Time | Payments in the last hour |
+| --- | --- |
+| 09:00 | 1 |
+| 11:30 | 4 |
+| 12:30 | 9 |
 
-The operation is an "as-of" join: for each event, take the most recent feature row at or
-before the event time.
+A payment at **12:00** turned out to be fraud. Which count belongs with it in the training
+data?
+
+It's 4. At 12:00, the latest count available was the one from 11:30. The 9 hadn't happened
+yet. If you simply attach the newest value, the model trains on information from the future.
+It looks brilliant in testing and disappoints once live, because real payments don't come with
+tomorrow's data.
+
+The correct method is called a **point-in-time join**: for each event, take the latest value
+known *at or before* that moment. In pandas, that's `merge_asof`:
 
 ```python
 import pandas as pd
 
-events = pd.DataFrame({
-    "card": ["A", "A", "B"],
-    "ts": pd.to_datetime(["2026-03-01 10:00", "2026-03-01 12:00",
-                          "2026-03-01 11:00"]),
-    "is_fraud": [0, 1, 0],
-}).sort_values("ts")
+payments = pd.DataFrame({
+    "card": ["A"],
+    "time": pd.to_datetime(["2026-03-01 12:00"]),
+    "fraud": [1],
+})
+history = pd.DataFrame({
+    "card": ["A", "A", "A"],
+    "time": pd.to_datetime(["2026-03-01 09:00", "2026-03-01 11:30",
+                            "2026-03-01 12:30"]),
+    "payments_last_hour": [1, 4, 9],
+})
 
-features = pd.DataFrame({
-    "card": ["A", "A", "A", "B"],
-    "ts": pd.to_datetime(["2026-03-01 09:00", "2026-03-01 11:30",
-                          "2026-03-01 12:30", "2026-03-01 08:00"]),
-    "txn_count_1h": [1, 4, 9, 2],
-}).sort_values("ts")
-
-train = pd.merge_asof(events, features, on="ts", by="card",
-                      direction="backward")
-print(train)
+# Both tables must be sorted by time
+training = pd.merge_asof(payments, history, on="time", by="card")
+print(training["payments_last_hour"][0])   # 4
 ```
 
-The 12:00 event for card A gets `txn_count_1h = 4`, the value written at 11:30. The 12:30
-value of 9 is in the table but was not yet known at 12:00. A plain join on `card`, or a
-join to "the latest snapshot", would have handed the model that 9.
+One detail catches people out. Use the time when the value became **available**, not the time
+it describes. If yesterday's total is calculated by a job that finishes at 3 a.m., a payment
+at 1 a.m. couldn't have used it.
 
-Two refinements matter in practice. Use the time the feature value **became available**,
-not the time of the underlying event, because a value computed by a nightly job isn't known
-until the job finishes. And set a maximum staleness (`tolerance` in `merge_asof`), so a
-feature row that is weeks old is treated as missing rather than current.
+## Old values
 
-## Freshness is a feature property
+How up to date a feature is, is called its **freshness**. Two rules:
 
-Each feature has a freshness: how old its value can be at serving time. A daily batch
-aggregate is up to a day stale; a streaming aggregate is seconds stale. Two rules follow:
+**Train with values as old as the ones you'll really have.** If the live system uses a number
+updated once a night, train on last night's number too. Training on up-to-the-second values
+teaches the model to rely on something it won't get.
 
-- **Train with the staleness you will serve with.** If production reads a value refreshed nightly, the training join should use the value as of the previous night's run, not the exact event time. Otherwise the model learns from fresher data than it will ever see.
-- **Monitor freshness directly.** A pipeline that stops updating keeps serving its last values. Nothing errors; the features just go stale. Track the age of the newest value per feature as a metric, with an alert on it.
+**Watch for updates that stop.** If the job that fills the online store fails, the store
+doesn't become empty. It keeps returning the last value, which gets older and older, with no
+error. So track the *age* of each feature and raise an alert when it gets too old.
 
 ## What to take away
 
-- Training needs history as it was; serving needs the present, fast. That gives two stores and one definition.
-- Build training sets with point-in-time (as-of) joins keyed on when each value became available.
-- Train with the same staleness you will serve with.
-- Monitor feature freshness, because a stopped pipeline fails silently.
+- Features are needed twice: history for training, the latest value for live use.
+- Define each feature once. Two versions will drift apart.
+- A point-in-time join uses only what was known at that moment.
+- Train with data as fresh as you'll have in real life, no fresher.
+- Alert when features stop updating, because nothing else will tell you.
 
 ## References
 
+- [Feast — point-in-time joins](https://docs.feast.dev/getting-started/concepts/point-in-time-joins) — the same idea, with diagrams
 - [pandas — `merge_asof`](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html)
-- [Feast — point-in-time joins](https://docs.feast.dev/getting-started/concepts/point-in-time-joins) and [architecture overview](https://docs.feast.dev/getting-started/architecture)
-- Google, [*Rules of Machine Learning*](https://developers.google.com/machine-learning/guides/rules-of-ml) — rules 29–37 on training–serving skew

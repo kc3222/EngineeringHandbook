@@ -1,6 +1,6 @@
 ---
 title: "The Rest of the Toolkit"
-description: "k-nearest neighbours, Naive Bayes, support vector machines, k-means and PCA — what each assumes, what it costs, and when it is still the right call."
+description: "Five more methods worth knowing — kNN, Naive Bayes, SVM, k-means and PCA — each explained by the one idea behind it."
 track: 5
 chapter: 5
 page: 5
@@ -8,126 +8,135 @@ readMinutes: 5
 ---
 
 :::info[Prerequisites]
-**Linear & Logistic Regression** and **Trees & Ensembles** — the two families everything
-here is compared against.
+**Linear & Logistic Regression** and **Trees & Ensembles**. Those are the models to try
+first; the ones here suit particular situations.
 :::
 
-## Supervised: three more families
+The first three methods predict a label. The last two work without labels.
 
-### k-nearest neighbours
+## k-nearest neighbours: ask the most similar examples
 
-kNN stores the training set and predicts by majority vote (or mean) of the `k` closest
-points. There is no training step; all the cost moves to prediction, which is `O(n·d)` per
-query done naively, or sub-linear with a tree index or an approximate nearest-neighbour index.
+**The idea:** to predict for a new customer, find the `k` most similar past customers and go
+with the majority. If 4 of the 5 most similar ones cancelled, predict "cancel".
 
-- **Everything depends on the distance.** Features must be scaled, or the one with the largest units decides every neighbour.
-- **It degrades in high dimensions.** As dimensionality grows, distances between random points concentrate, so the nearest neighbour is barely nearer than the farthest. kNN works on low-dimensional features or on *learned embeddings*, which is why it reappears as vector search in Track 4.
-- `k` is the bias–variance knob: `k = 1` memorises, large `k` smooths.
+There is no training: the model *is* the stored data. The work happens at prediction time,
+when it must search for the neighbours, so it gets slow as data grows.
 
-### Naive Bayes
+**Watch out for scale.** "Similar" means a small distance, and big numbers dominate
+distances. Compare someone aged 30 earning 40,000 with two others:
 
-Naive Bayes applies Bayes' rule with the "naive" assumption that features are conditionally
-independent given the class, so `P(x | y)` factorises into a product of per-feature terms
-that are trivial to estimate from counts:
+- Person A is 31 and earns 40,500: a difference of 1 year and 500 in income.
+- Person B is 70 and earns 40,100: a difference of 40 years and 100 in income.
+
+On raw numbers, B counts as closer, because 500 is bigger than 100 and the ages barely
+register. Rescaling the features so they have similar ranges fixes this.
+
+A small `k` follows every quirk (overfitting), and a large `k` blurs everything together
+(underfitting).
+
+## Naive Bayes: count the evidence
+
+**The idea:** see how common each clue is in each class, then multiply the clues together.
+
+Say you have 100 emails, 40 of them spam. The word "free" appears in 50% of the spam and 5%
+of the normal mail. A new email contains "free":
 
 ```text
-P(y | x) ∝ P(y) · Π P(xⱼ | y)
+spam:    0.40 × 0.50 = 0.20
+normal:  0.60 × 0.05 = 0.03
+
+chance of spam = 0.20 / (0.20 + 0.03) = 87%
 ```
 
-The assumption is almost always false, yet the *ranking* of classes is often still right. It
-trains in one pass, handles huge vocabularies, and is a strong baseline for text with
-bag-of-words features (multinomial NB) and for small data. Its *probabilities* are poor:
-correlated features are counted as independent evidence, which pushes scores toward 0 and 1.
-Don't threshold them as probabilities without calibrating first.
+With more words, you multiply in one number for each. That treats every word as separate
+evidence, which is the "naive" part: "free" and "prize" often appear together, so they
+aren't really two independent clues.
 
-### Support vector machines
+The *ranking* is often good anyway, but the probabilities come out too extreme. It is very
+fast and a good first attempt at sorting text.
 
-A linear SVM finds the hyperplane with the widest **margin** between classes. Only the
-points on or inside the margin, the support vectors, determine it. It minimises the
-**hinge loss** `max(0, 1 − y·f(x))` plus an L2 penalty, which makes it a close relative of
-logistic regression with a different loss. `C` trades margin width against training errors.
-It is the *inverse* of the penalty strength, so a larger `C` means a narrower margin and less
-regularisation.
+## Support vector machine: the widest road
 
-The **kernel trick** lets an SVM fit non-linear boundaries by replacing dot products with a
-kernel function (RBF is the default), which is equivalent to working in a high-dimensional
-feature space without ever constructing it.
+**The idea:** many lines could separate two groups of points. An **SVM** picks the one with
+the most empty space on both sides, like running the widest possible road between two
+villages. That width is the **margin**. Only the points at the edge of the road decide where
+it goes, and they are called the **support vectors**.
 
-- **Scaling is mandatory**, for the same reasons as kNN.
-- **Kernel SVMs scale badly.** Training is between quadratic and cubic in the number of samples, which makes them impractical beyond tens of thousands of rows. Linear SVMs scale fine.
-- **No native probabilities.** An SVM outputs a signed distance from the boundary. Probabilities come from calibrating that score afterwards with Platt scaling on held-out folds. scikit-learn now does this through `CalibratedClassifierCV(SVC(), ensemble=False)`; the older `SVC(probability=True)` is deprecated since 1.9 and could disagree with `predict`.
+**What if no straight line works?** Picture one group in a ring around another. Add a third
+dimension, the distance from the centre, and the inner group sits low while the outer group
+sits high, so a flat sheet can separate them. The **kernel trick** gets the benefit of extra
+dimensions like this without having to compute them.
 
-SVMs were the state of the art for many problems before boosting and deep learning. Today a
-kernel SVM is mainly worth trying on small, dense, well-scaled data.
+SVMs with a kernel suit small datasets. They become very slow beyond tens of thousands of
+rows, need rescaled features, and output a score rather than a probability.
 
-## Unsupervised: clustering and dimensionality reduction
+## k-means: find groups without labels
 
-### k-means
+**The idea:** split the data into `k` groups by repeating two steps.
 
-k-means partitions points into `k` clusters by alternating two steps until assignments stop
-changing (Lloyd's algorithm): assign each point to its nearest centroid, then move each
-centroid to the mean of its points.
+1. Assign each point to the nearest group centre.
+2. Move each centre to the average of its points.
+
+Stop when nothing changes.
 
 ```python
 import numpy as np
 
-def kmeans(X, init_centroids, n_iter=100):
-    C = init_centroids.copy()
-    for _ in range(n_iter):
-        d = ((X[:, None, :] - C[None, :, :]) ** 2).sum(axis=2)
-        labels = d.argmin(axis=1)
-        new_C = np.array([X[labels == j].mean(axis=0)
-                          if np.any(labels == j) else C[j]
-                          for j in range(len(C))])
-        if np.allclose(new_C, C):
+def kmeans(X, centres, max_steps=100):
+    for _ in range(max_steps):
+        # distance from every point to every centre
+        distance = ((X[:, None, :] - centres[None, :, :]) ** 2).sum(axis=2)
+        group = distance.argmin(axis=1)
+        new_centres = centres.copy()
+        for j in range(len(centres)):
+            if np.any(group == j):           # skip empty groups
+                new_centres[j] = X[group == j].mean(axis=0)
+        if np.allclose(new_centres, centres):
             break
-        C = new_C
-    return C, labels
+        centres = new_centres
+    return centres, group
 ```
 
-Each step can only lower the within-cluster sum of squares, so it always converges, but to a
-**local** optimum that depends on the starting centroids. Libraries use **k-means++**
-initialisation, which spreads the initial centroids apart, and run several restarts.
+Things to know:
 
-What it assumes, and where it fails:
+- **You choose `k`.** A common aid is the **elbow method**: try several values, plot how tightly packed the groups are, and look for where adding another group stops helping much.
+- **The starting centres matter**, because a bad start can settle on poor groups. Libraries spread the starting points out (**k-means++**) and can run several times to keep the best result.
+- **It expects round, similar-sized groups.** For odd shapes, try a density-based method such as DBSCAN.
+- It uses distances, so rescale first.
 
-- **Roughly spherical, similarly sized clusters**, because it uses Euclidean distance to a mean. Elongated or nested shapes need DBSCAN, Gaussian mixtures or spectral clustering.
-- **You choose `k`.** The elbow of the inertia curve and the silhouette score are heuristics, not answers. The useful `k` is often set by what the clusters will be used for.
-- **Scale and outliers matter.** It is a squared-distance method, so standardise features, and expect a far outlier to capture its own centroid.
+## PCA: fewer columns, most of the information
 
-### Principal component analysis
+**The idea:** if you record height in centimetres and again in inches, you have two columns
+but one piece of information. Real data often has milder versions of this overlap.
 
-PCA finds orthogonal directions of maximum variance and projects the data onto the first few.
-It is computed from the SVD of the **centred** data matrix, and the squared singular values
-give the variance explained by each component.
+**Principal component analysis** builds new columns, each a mix of the old ones. The first
+captures as much of the variation between rows as possible, the second as much as possible of
+what's left, and so on. Keep the first few, and you might shrink 50 columns to 10 and lose
+little.
 
-- Uses: compressing correlated features, denoising, visualising in 2-D, and speeding up downstream models.
-- **Standardise first** unless the features share units, or the highest-variance raw feature dominates.
-- It is **linear and unsupervised**: the directions of greatest variance need not be the ones that predict the target. Fit it inside the cross-validation fold like any other preprocessing step.
-- For visualising cluster structure, t-SNE and UMAP preserve local neighbourhoods better, but their distances and cluster sizes are not meaningful and they are not a preprocessing step for models.
+Use it to speed up a model, or to plot data with many columns in two dimensions. Two cautions:
 
-## Choosing among them
+- Rescale first, or the column with the biggest numbers takes over.
+- PCA never looks at the label. It keeps what *varies* most, which isn't always what *predicts* best.
 
-| Situation | Reasonable first choice |
+## Which one when?
+
+| Situation | Try first |
 | --- | --- |
-| Dense tabular data, any size | Gradient-boosted trees |
-| Sparse high-dimensional data (text, one-hot) | Regularised logistic regression; Naive Bayes as a quick baseline |
-| Small, dense, scaled data with a non-linear boundary | RBF SVM |
-| Similarity lookup over embeddings | kNN / approximate nearest neighbours |
-| Grouping unlabelled data | k-means for a first pass; Gaussian mixtures or DBSCAN if shapes are irregular |
-| Too many correlated features | PCA, or L1 regularisation if you need the original features |
+| Ordinary table, predicting a label | Gradient boosting, with logistic regression as the baseline |
+| Sorting text, quickly | Naive Bayes or logistic regression |
+| Finding similar items | k-nearest neighbours |
+| Small dataset with a curved boundary | SVM with a kernel |
+| Finding groups, no labels | k-means |
+| Too many overlapping columns | PCA |
 
 ## What to take away
 
-- kNN and SVMs depend on distances or dot products, so features must be scaled; both struggle at scale in different ways.
-- Naive Bayes is a fast, strong text baseline whose probabilities need calibrating.
-- An SVM is a linear model with hinge loss and a margin; kernels make it non-linear at a quadratic-to-cubic training cost.
-- k-means converges to a local optimum of within-cluster squared distance; use k-means++ and restarts, and don't trust it on non-spherical clusters.
-- PCA keeps variance, not predictive signal; standardise first and fit it inside the fold.
+- kNN copies the most similar examples; Naive Bayes multiplies clues; an SVM finds the widest gap.
+- k-means alternates between assigning points and moving centres; PCA squeezes many columns into a few.
+- kNN, SVM, k-means and PCA all need features on similar scales.
 
 ## References
 
-- [scikit-learn — nearest neighbors](https://scikit-learn.org/stable/modules/neighbors.html), [naive Bayes](https://scikit-learn.org/stable/modules/naive_bayes.html), [SVMs](https://scikit-learn.org/stable/modules/svm.html), [clustering](https://scikit-learn.org/stable/modules/clustering.html), [PCA](https://scikit-learn.org/stable/modules/decomposition.html#pca)
-- Arthur & Vassilvitskii, [*k-means++: The Advantages of Careful Seeding*](https://dl.acm.org/doi/10.5555/1283383.1283494) (SODA 2007)
-- Beyer et al., [*When Is "Nearest Neighbor" Meaningful?*](https://doi.org/10.1007/3-540-49257-7_15) (ICDT 1999) — distance concentration in high dimensions
-- Platt, *Probabilistic Outputs for Support Vector Machines* (1999) — the calibration method behind SVM `predict_proba`
+- scikit-learn — [nearest neighbours](https://scikit-learn.org/stable/modules/neighbors.html), [naive Bayes](https://scikit-learn.org/stable/modules/naive_bayes.html), [SVMs](https://scikit-learn.org/stable/modules/svm.html), [clustering](https://scikit-learn.org/stable/modules/clustering.html) and [PCA](https://scikit-learn.org/stable/modules/decomposition.html#pca)
+- Arthur & Vassilvitskii, [*k-means++: The Advantages of Careful Seeding*](https://dl.acm.org/doi/10.5555/1283383.1283494) (2007)
